@@ -50,6 +50,26 @@ class AlignmentTests(unittest.TestCase):
         self.assertLessEqual(updated.words[1].end, updated.words[2].start)
         self.assertTrue(all(a.end <= b.start for a, b in zip(updated.words, updated.words[1:])))
 
+    def test_update_preserves_manual_line_breaks(self) -> None:
+        segment = TranscriptSegment(
+            id="seg_0003",
+            start=0.0,
+            end=1.2,
+            text="send the phrase honeybee now",
+            words=[
+                Word(id="w1", text="send", start=0.0, end=0.2),
+                Word(id="w2", text="the", start=0.2, end=0.35),
+                Word(id="w3", text="phrase", start=0.35, end=0.58),
+                Word(id="w4", text="honeybee", start=0.58, end=0.92),
+                Word(id="w5", text="now", start=0.92, end=1.2),
+            ],
+        )
+
+        updated = update_segment_text(segment, "send the phrase\nhoneybee\nnow")
+
+        self.assertEqual(updated.text, "send the phrase\nhoneybee\nnow")
+        self.assertEqual([word.text for word in updated.words], ["send", "the", "phrase", "honeybee", "now"])
+
 
 if __name__ == "__main__":
     unittest.main()

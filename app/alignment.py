@@ -17,7 +17,9 @@ def normalize_token(token: str) -> str:
 
 
 def normalize_text(text: str) -> str:
-    return " ".join(tokenize(text))
+    lines = [" ".join(tokenize(line)) for line in text.splitlines()]
+    normalized_lines = [line for line in lines if line]
+    return "\n".join(normalized_lines)
 
 
 def average_duration(words: list[Word]) -> float:

@@ -93,7 +93,7 @@
           <section class="panel transcript-panel">
             <div class="panel-heading">
               <h2>Transcript</h2>
-              <p class="muted">Click any word to jump playback. Edit segment text and keep timings attached.</p>
+              <p class="muted">Click any word to jump playback. Edit segment text and keep timings attached. Use a new line to force a caption break.</p>
             </div>
             <div class="transcript-toolbar">
               <label class="search-field">
@@ -145,18 +145,20 @@
                 <span>Font family</span>
                 <div class="font-family-stack">
                   <div class="inline-field">
-                    <select id="fontFamilySelect">
-                      <option value="">Choose a font</option>
-                      <option value="Trebuchet MS">Trebuchet MS</option>
-                      <option value="Segoe UI">Segoe UI</option>
-                      <option value="Arial">Arial</option>
-                      <option value="Arial Black">Arial Black</option>
-                      <option value="Tahoma">Tahoma</option>
-                      <option value="Verdana">Verdana</option>
-                      <option value="Georgia">Georgia</option>
-                      <option value="Times New Roman">Times New Roman</option>
-                      <option value="Impact">Impact</option>
-                    </select>
+                    <div id="fontFamilyPicker" class="font-picker">
+                      <button id="fontFamilyTrigger" type="button" class="font-picker-trigger ghost">Trebuchet MS</button>
+                      <div id="fontFamilyMenu" class="font-picker-menu" hidden>
+                        <button type="button" class="font-picker-option" data-font-family="Trebuchet MS">Trebuchet MS</button>
+                        <button type="button" class="font-picker-option" data-font-family="Segoe UI">Segoe UI</button>
+                        <button type="button" class="font-picker-option" data-font-family="Arial">Arial</button>
+                        <button type="button" class="font-picker-option" data-font-family="Arial Black">Arial Black</button>
+                        <button type="button" class="font-picker-option" data-font-family="Tahoma">Tahoma</button>
+                        <button type="button" class="font-picker-option" data-font-family="Verdana">Verdana</button>
+                        <button type="button" class="font-picker-option" data-font-family="Georgia">Georgia</button>
+                        <button type="button" class="font-picker-option" data-font-family="Times New Roman">Times New Roman</button>
+                        <button type="button" class="font-picker-option" data-font-family="Impact">Impact</button>
+                      </div>
+                    </div>
                     <button id="loadFontsButton" type="button" class="ghost inline-action">Load Fonts</button>
                   </div>
                   <input id="fontFamilyInput" name="font_family" type="text" value="Trebuchet MS" />
@@ -235,8 +237,35 @@
                 <input name="outline_size" type="number" min="0" max="12" value="3" />
               </label>
               <label>
-                <span>Shadow</span>
-                <input name="shadow_size" type="number" min="0" max="12" value="0" />
+                <span>Shadow X</span>
+                <input name="shadow_x" type="number" min="0" max="40" value="0" />
+              </label>
+              <label>
+                <span>Shadow Y</span>
+                <input name="shadow_y" type="number" min="0" max="40" value="0" />
+              </label>
+              <label>
+                <span>Shadow blur</span>
+                <input name="shadow_blur" type="number" min="0" max="40" value="0" />
+              </label>
+              <label>
+                <span>Shadow color</span>
+                <div class="color-field">
+                  <input id="shadowColorInput" name="shadow_color" type="color" value="#000000" />
+                  <input
+                    type="text"
+                    class="color-hex-input"
+                    data-color-target="shadowColorInput"
+                    value="#000000"
+                    placeholder="#000000"
+                    spellcheck="false"
+                    autocomplete="off"
+                  />
+                </div>
+              </label>
+              <label>
+                <span>Shadow opacity <strong id="shadowOpacityValue">42%</strong></span>
+                <input name="shadow_opacity" type="range" min="0" max="100" step="1" value="42" />
               </label>
               <label>
                 <span>Position</span>

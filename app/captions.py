@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -78,11 +79,25 @@ def finalize_chunk(
     )
 
 
-def build_caption_chunks(
-    segments: list[TranscriptSegment],
-    style: CaptionStyle,
-) -> list[CaptionChunk]:
-    words = [word for segment in segments for word in segment.words if word.text.strip()]
+def segment_line_word_groups(segment: TranscriptSegment) -> list[list[Word]] | None:
+    lines = [" ".join(re.findall(r"\S+", raw_line)) for raw_line in segment.text.splitlines()]
+    normalized_lines = [line for line in lines if line]
+    if len(normalized_lines) <= 1:
+        return None
+
+    counts = [len(re.findall(r"\S+", line)) for line in normalized_lines]
+    if sum(counts) != len(segment.words):
+        return None
+
+    groups: list[list[Word]] = []
+    cursor = 0
+    for count in counts:
+        groups.append(segment.words[cursor:cursor + count])
+        cursor += count
+    return groups
+
+
+def build_auto_chunks(words: list[Word], style: CaptionStyle, start_index: int = 0) -> list[CaptionChunk]:
     if not words:
         return []
 
@@ -111,13 +126,43 @@ def build_caption_chunks(
         )
 
         if should_break:
-            chunks.append(finalize_chunk(current, style, len(chunks)))
+            chunks.append(finalize_chunk(current, style, start_index + len(chunks)))
             current = [word]
         else:
             current.append(word)
 
     if current:
-        chunks.append(finalize_chunk(current, style, len(chunks)))
+        chunks.append(finalize_chunk(current, style, start_index + len(chunks)))
+
+    return chunks
+
+
+def build_caption_chunks(
+    segments: list[TranscriptSegment],
+    style: CaptionStyle,
+) -> list[CaptionChunk]:
+    chunks: list[CaptionChunk] = []
+    auto_words: list[Word] = []
+
+    for segment in segments:
+        filtered_words = [word for word in segment.words if word.text.strip()]
+        manual_groups = segment_line_word_groups(segment)
+        if manual_groups:
+            if auto_words:
+                chunks.extend(build_auto_chunks(auto_words, style, len(chunks)))
+                auto_words = []
+            for group in manual_groups:
+                if group:
+                    chunks.append(finalize_chunk(group, style, len(chunks)))
+            continue
+
+        auto_words.extend(filtered_words)
+
+    if auto_words:
+        chunks.extend(build_auto_chunks(auto_words, style, len(chunks)))
+
+    if not chunks:
+        return []
 
     hold_extension = 0.18
     for index, chunk in enumerate(chunks):
@@ -164,6 +209,26 @@ def ass_escape(text: str) -> str:
     )
 
 
+def resolved_shadow(style: CaptionStyle) -> tuple[int, int, int, str, int]:
+    if any((style.shadow_x, style.shadow_y, style.shadow_blur)):
+        return (
+            max(style.shadow_x, 0),
+            max(style.shadow_y, 0),
+            max(style.shadow_blur, 0),
+            style.shadow_color,
+            max(0, min(100, style.shadow_opacity)),
+        )
+
+    legacy_size = max(style.shadow_size, 0)
+    return (
+        0,
+        legacy_size,
+        legacy_size * 5 + 6 if legacy_size else 0,
+        style.shadow_color,
+        max(0, min(100, style.shadow_opacity)),
+    )
+
+
 def ass_alignment(style: CaptionStyle) -> int:
     if style.position == "top":
         return 8
@@ -201,6 +266,7 @@ def render_ass_chunk_text(
     anchor_x: int,
     anchor_y: int,
 ) -> str:
+    shadow_x, shadow_y, shadow_blur, _, _ = resolved_shadow(style)
     cursor = 0
     lines: list[str] = []
 
@@ -211,13 +277,16 @@ def render_ass_chunk_text(
             if index < active_word_index:
                 parts.append(token)
             elif index == active_word_index:
-                parts.append(r"{\rActiveWord}" + token + r"{\rCaption}")
+                parts.append(r"{\rActiveWord\bord0\xshad0\yshad0\blur0}" + token + r"{\rCaption}")
             else:
                 parts.append(r"{\rFutureWord}" + token + r"{\rCaption}")
         lines.append(" ".join(parts))
         cursor += line_count
 
-    return fr"{{\an5\pos({anchor_x},{anchor_y})\q2}}" + r"\N".join(lines)
+    shadow_tags = ""
+    if shadow_x or shadow_y or shadow_blur:
+        shadow_tags = fr"\xshad{shadow_x}\yshad{shadow_y}\blur{shadow_blur}"
+    return fr"{{\an5\pos({anchor_x},{anchor_y})\q2{shadow_tags}}}" + r"\N".join(lines)
 
 
 def write_srt(chunks: list[CaptionChunk], style: CaptionStyle, output_path: Path) -> Path:
@@ -263,6 +332,9 @@ def write_ass(
     future_outline_color = ass_color(style.outline_color, style.future_opacity)
     active_color = ass_color(style.active_color)
     outline_color = ass_color(style.outline_color)
+    _, _, _, shadow_color, shadow_opacity = resolved_shadow(style)
+    caption_shadow_color = ass_color(shadow_color, shadow_opacity)
+    future_shadow_color = ass_color(shadow_color, round(shadow_opacity * (style.future_opacity / 100)))
     alignment = 5
     anchor_x, anchor_y = caption_anchor(style, video_width, video_height)
 
@@ -279,13 +351,13 @@ def write_ass(
         "Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,"
         "Alignment,MarginL,MarginR,MarginV,Encoding",
         f"Style: Caption,{style.font_family},{style.font_size},{caption_color},{caption_color},{outline_color},"
-        f"&H64000000,{bold},{italic},0,0,100,100,0,0,1,{style.outline_size},{style.shadow_size},"
+        f"{caption_shadow_color},{bold},{italic},0,0,100,100,0,0,1,{style.outline_size},0,"
         f"{alignment},60,60,{style.padding_v},1",
         f"Style: ActiveWord,{style.font_family},{style.font_size},{active_color},{active_color},{outline_color},"
-        f"&H64000000,-1,{italic},0,0,100,100,0,0,1,{style.outline_size + 1},{style.shadow_size},"
+        f"{caption_shadow_color},-1,{italic},0,0,100,100,0,0,1,0,0,"
         f"{alignment},60,60,{style.padding_v},1",
         f"Style: FutureWord,{style.font_family},{style.font_size},{future_color},{future_color},{future_outline_color},"
-        f"&H64000000,{bold},{italic},0,0,100,100,0,0,1,{style.outline_size},{style.shadow_size},"
+        f"{future_shadow_color},{bold},{italic},0,0,100,100,0,0,1,{style.outline_size},0,"
         f"{alignment},60,60,{style.padding_v},1",
         "",
         "[Events]",

@@ -3,6 +3,8 @@ const state = {
   projects: [],
   overlaySelected: false,
   dragState: null,
+  fontPickerTypeBuffer: "",
+  fontPickerTypeTimer: null,
   snapGuides: {
     x: null,
     y: null,
@@ -30,8 +32,11 @@ const refs = {
   timelineMeta: document.querySelector("#timelineMeta"),
   styleForm: document.querySelector("#styleForm"),
   futureOpacityValue: document.querySelector("#futureOpacityValue"),
+  shadowOpacityValue: document.querySelector("#shadowOpacityValue"),
   fontFamilyInput: document.querySelector("#fontFamilyInput"),
-  fontFamilySelect: document.querySelector("#fontFamilySelect"),
+  fontFamilyPicker: document.querySelector("#fontFamilyPicker"),
+  fontFamilyTrigger: document.querySelector("#fontFamilyTrigger"),
+  fontFamilyMenu: document.querySelector("#fontFamilyMenu"),
   loadFontsButton: document.querySelector("#loadFontsButton"),
   saveStyleButton: document.querySelector("#saveStyleButton"),
   exportCaptionsButton: document.querySelector("#exportCaptionsButton"),
@@ -53,6 +58,11 @@ const stylePresets = {
     outline_color: "#1b1020",
     outline_size: 3,
     shadow_size: 0,
+    shadow_x: 0,
+    shadow_y: 0,
+    shadow_blur: 0,
+    shadow_color: "#000000",
+    shadow_opacity: 42,
     position: "bottom",
     bold: true,
     italic: false,
@@ -76,6 +86,11 @@ const stylePresets = {
     outline_color: "#111111",
     outline_size: 2,
     shadow_size: 1,
+    shadow_x: 0,
+    shadow_y: 1,
+    shadow_blur: 8,
+    shadow_color: "#000000",
+    shadow_opacity: 42,
     position: "bottom",
     bold: true,
     italic: false,
@@ -99,6 +114,11 @@ const stylePresets = {
     outline_color: "#081a15",
     outline_size: 4,
     shadow_size: 0,
+    shadow_x: 0,
+    shadow_y: 0,
+    shadow_blur: 0,
+    shadow_color: "#000000",
+    shadow_opacity: 42,
     position: "middle",
     bold: true,
     italic: false,
@@ -133,12 +153,14 @@ function syncAllHexInputs() {
 }
 
 function populateFontOptions(fontFamilies) {
-  if (!refs.fontFamilySelect) {
+  if (!refs.fontFamilyMenu) {
     return;
   }
 
   const existing = new Set(
-    Array.from(refs.fontFamilySelect.querySelectorAll("option")).map((option) => option.value.toLowerCase()),
+    Array.from(refs.fontFamilyMenu.querySelectorAll("[data-font-family]")).map((option) =>
+      option.dataset.fontFamily.toLowerCase(),
+    ),
   );
 
   fontFamilies
@@ -148,21 +170,140 @@ function populateFontOptions(fontFamilies) {
       if (existing.has(family.toLowerCase())) {
         return;
       }
-      const option = document.createElement("option");
-      option.value = family;
+      const option = document.createElement("button");
+      option.type = "button";
+      option.className = "font-picker-option";
+      option.dataset.fontFamily = family;
       option.textContent = family;
-      refs.fontFamilySelect.append(option);
+      refs.fontFamilyMenu.append(option);
     });
+
+  bindFontPickerOptions();
 }
 
 function syncFontFamilySelect(value) {
-  if (!refs.fontFamilySelect) {
+  if (!refs.fontFamilyTrigger || !refs.fontFamilyMenu) {
     return;
   }
 
   const normalized = String(value || "").trim().toLowerCase();
-  const match = Array.from(refs.fontFamilySelect.options).find((option) => option.value.trim().toLowerCase() === normalized);
-  refs.fontFamilySelect.value = match ? match.value : "";
+  const options = Array.from(refs.fontFamilyMenu.querySelectorAll("[data-font-family]"));
+  const match = options.find((option) => option.dataset.fontFamily.trim().toLowerCase() === normalized);
+  refs.fontFamilyTrigger.textContent = match ? match.dataset.fontFamily : value || "Choose a font";
+  options.forEach((option) => {
+    option.classList.toggle("is-selected", option === match);
+  });
+}
+
+function fontPickerOptions() {
+  if (!refs.fontFamilyMenu) {
+    return [];
+  }
+  return Array.from(refs.fontFamilyMenu.querySelectorAll("[data-font-family]"));
+}
+
+function toggleFontPicker(forceOpen) {
+  if (!refs.fontFamilyMenu) {
+    return;
+  }
+
+  const nextOpen = forceOpen ?? refs.fontFamilyMenu.hidden;
+  refs.fontFamilyMenu.hidden = !nextOpen;
+  if (nextOpen) {
+    const selectedOption = fontPickerOptions().find((option) => option.classList.contains("is-selected"));
+    selectedOption?.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function jumpFontPickerTo(prefix) {
+  const normalized = String(prefix || "").trim().toLowerCase();
+  if (!normalized) {
+    return;
+  }
+
+  const options = fontPickerOptions();
+  const match =
+    options.find((option) => option.dataset.fontFamily.toLowerCase().startsWith(normalized)) ||
+    options.find((option) => option.dataset.fontFamily.toLowerCase().includes(normalized));
+
+  if (!match) {
+    return;
+  }
+
+  match.scrollIntoView({ block: "nearest" });
+  match.focus({ preventScroll: true });
+}
+
+function handleFontPickerTypeahead(event) {
+  if (!refs.fontFamilyMenu || refs.fontFamilyMenu.hidden) {
+    return;
+  }
+
+  if (event.altKey || event.ctrlKey || event.metaKey) {
+    return;
+  }
+
+  if (event.key === "Escape") {
+    toggleFontPicker(false);
+    refs.fontFamilyTrigger?.focus();
+    return;
+  }
+
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const options = fontPickerOptions();
+    const activeIndex = options.findIndex((option) => option === document.activeElement);
+    const direction = event.key === "ArrowDown" ? 1 : -1;
+    const nextIndex = clamp(activeIndex + direction, 0, options.length - 1);
+    options[nextIndex]?.focus();
+    options[nextIndex]?.scrollIntoView({ block: "nearest" });
+    return;
+  }
+
+  if (event.key === "Enter" && document.activeElement?.dataset?.fontFamily) {
+    event.preventDefault();
+    document.activeElement.click();
+    return;
+  }
+
+  if (event.key.length !== 1 || /\s/.test(event.key)) {
+    return;
+  }
+
+  event.preventDefault();
+  state.fontPickerTypeBuffer = `${state.fontPickerTypeBuffer}${event.key.toLowerCase()}`;
+  if (state.fontPickerTypeTimer) {
+    window.clearTimeout(state.fontPickerTypeTimer);
+  }
+  state.fontPickerTypeTimer = window.setTimeout(() => {
+    state.fontPickerTypeBuffer = "";
+    state.fontPickerTypeTimer = null;
+  }, 700);
+
+  jumpFontPickerTo(state.fontPickerTypeBuffer);
+}
+
+function bindFontPickerOptions() {
+  if (!refs.fontFamilyMenu) {
+    return;
+  }
+
+  refs.fontFamilyMenu.querySelectorAll("[data-font-family]").forEach((option) => {
+    if (option.dataset.bound === "true") {
+      return;
+    }
+
+    option.dataset.bound = "true";
+    option.addEventListener("click", () => {
+      const family = option.dataset.fontFamily;
+      refs.fontFamilyInput.value = family;
+      syncFontFamilySelect(family);
+      toggleFontPicker(false);
+      const style = styleFromForm();
+      applyPreviewStyle(style);
+      renderCaptionOverlay();
+    });
+  });
 }
 
 async function api(url, options = {}) {
@@ -317,9 +458,19 @@ function layoutCaptionLines(words, style) {
   return groups;
 }
 
-function buildPreviewTextShadow(outlineSize, outlineColor, shadowSize, shadowOpacity = 1) {
+function buildPreviewTextShadow(
+  outlineSize,
+  outlineColor,
+  shadowX,
+  shadowY,
+  shadowBlur,
+  shadowColor,
+  shadowOpacity = 1,
+) {
   const outline = Math.max(Number(outlineSize), 0);
-  const shadow = Math.max(Number(shadowSize), 0);
+  const offsetX = Number(shadowX) || 0;
+  const offsetY = Number(shadowY) || 0;
+  const blur = Math.max(Number(shadowBlur), 0);
   const outlineLayers = [];
 
   if (outline > 0) {
@@ -338,8 +489,11 @@ function buildPreviewTextShadow(outlineSize, outlineColor, shadowSize, shadowOpa
     });
   }
 
-  const dropShadow = `0 ${shadow}px ${shadow * 5 + 6}px rgba(0, 0, 0, ${0.42 * clamp(Number(shadowOpacity), 0, 1)})`;
-  return [...outlineLayers, dropShadow].join(", ");
+  const layers = [...outlineLayers];
+  if (offsetX || offsetY || blur) {
+    layers.push(`${offsetX}px ${offsetY}px ${blur}px ${hexToRgba(shadowColor, Number(shadowOpacity) * 100)}`);
+  }
+  return layers.join(", ") || "none";
 }
 
 function updateFutureOpacityLabel(value) {
@@ -347,6 +501,37 @@ function updateFutureOpacityLabel(value) {
     return;
   }
   refs.futureOpacityValue.textContent = `${Math.round(Number(value) || 0)}%`;
+}
+
+function updateShadowOpacityLabel(value) {
+  if (!refs.shadowOpacityValue) {
+    return;
+  }
+  refs.shadowOpacityValue.textContent = `${Math.round(Number(value) || 0)}%`;
+}
+
+function resolveShadowSettings(style) {
+  const shadowX = Number(style.shadow_x ?? 0);
+  const shadowY = Number(style.shadow_y ?? 0);
+  const shadowBlur = Number(style.shadow_blur ?? 0);
+  if (shadowX || shadowY || shadowBlur) {
+    return {
+      x: Math.max(shadowX, 0),
+      y: Math.max(shadowY, 0),
+      blur: Math.max(shadowBlur, 0),
+      color: style.shadow_color || "#000000",
+      opacity: clamp(Number(style.shadow_opacity ?? 42), 0, 100),
+    };
+  }
+
+  const legacySize = Math.max(Number(style.shadow_size ?? 0), 0);
+  return {
+    x: 0,
+    y: legacySize,
+    blur: legacySize ? legacySize * 5 + 6 : 0,
+    color: style.shadow_color || "#000000",
+    opacity: clamp(Number(style.shadow_opacity ?? 42), 0, 100),
+  };
 }
 
 async function loadSystemFonts() {
@@ -379,6 +564,11 @@ function styleFromForm() {
     outline_color: formData.get("outline_color"),
     outline_size: Number(formData.get("outline_size")),
     shadow_size: Number(formData.get("shadow_size")),
+    shadow_x: Number(formData.get("shadow_x")),
+    shadow_y: Number(formData.get("shadow_y")),
+    shadow_blur: Number(formData.get("shadow_blur")),
+    shadow_color: formData.get("shadow_color"),
+    shadow_opacity: Number(formData.get("shadow_opacity")),
     position: formData.get("position"),
     bold: refs.styleForm.elements.bold.checked,
     italic: refs.styleForm.elements.italic.checked,
@@ -407,6 +597,7 @@ function applyPreviewStyle(style) {
   document.documentElement.style.setProperty("--caption-left", `${style.anchor_x_pct}%`);
   document.documentElement.style.setProperty("--caption-top", `${style.anchor_y_pct}%`);
   updateFutureOpacityLabel(style.future_opacity);
+  updateShadowOpacityLabel(style.shadow_opacity);
 }
 
 function populateStyleForm(style) {
@@ -417,6 +608,11 @@ function populateStyleForm(style) {
   const normalizedStyle = {
     ...style,
     future_opacity: style.future_opacity ?? 100,
+    shadow_x: style.shadow_x ?? 0,
+    shadow_y: style.shadow_y ?? (style.shadow_size ?? 0),
+    shadow_blur: style.shadow_blur ?? (style.shadow_size ? style.shadow_size * 5 + 6 : 0),
+    shadow_color: style.shadow_color ?? "#000000",
+    shadow_opacity: style.shadow_opacity ?? 42,
     anchor_y_pct: style.anchor_y_pct ?? positionToAnchorY(style.position),
     anchor_x_pct: style.anchor_x_pct ?? 50,
     box_width_pct: style.box_width_pct ?? 78,
@@ -587,6 +783,30 @@ function makeWordChip(word) {
   return button;
 }
 
+function segmentWordLines(segment) {
+  const lines = String(segment.text || "")
+    .split(/\r?\n/)
+    .map((line) => line.match(/\S+/g) || [])
+    .filter((tokens) => tokens.length);
+
+  if (lines.length <= 1) {
+    return [segment.words];
+  }
+
+  const totalTokens = lines.reduce((sum, tokens) => sum + tokens.length, 0);
+  if (totalTokens !== segment.words.length) {
+    return [segment.words];
+  }
+
+  const groups = [];
+  let cursor = 0;
+  lines.forEach((tokens) => {
+    groups.push(segment.words.slice(cursor, cursor + tokens.length));
+    cursor += tokens.length;
+  });
+  return groups;
+}
+
 function setEditing(segmentCard, editing) {
   segmentCard.classList.toggle("editing", editing);
 }
@@ -673,7 +893,12 @@ function renderTranscript() {
     const wordsView = document.createElement("div");
     wordsView.className = "segment-words";
     if (segment.words.length) {
-      segment.words.forEach((word) => wordsView.append(makeWordChip(word)));
+      segmentWordLines(segment).forEach((lineWords) => {
+        const line = document.createElement("div");
+        line.className = "segment-word-line";
+        lineWords.forEach((word) => line.append(makeWordChip(word)));
+        wordsView.append(line);
+      });
     } else {
       const emptyText = document.createElement("p");
       emptyText.className = "muted";
@@ -841,6 +1066,7 @@ function renderCaptionOverlay() {
   }
 
   const style = styleFromForm();
+  const shadow = resolveShadowSettings(style);
   const currentIndex = activeWordIndex(chunk);
   const lineGroups = layoutCaptionLines(chunk.words, style);
   const frame = document.createElement("div");
@@ -878,17 +1104,29 @@ function renderCaptionOverlay() {
       const word = chunk.words[wordIndex];
       const wordSpan = document.createElement("span");
       wordSpan.className = "caption-word";
-      wordSpan.style.textShadow = buildPreviewTextShadow(style.outline_size, style.outline_color, style.shadow_size);
+      wordSpan.style.textShadow = buildPreviewTextShadow(
+        style.outline_size,
+        style.outline_color,
+        shadow.x,
+        shadow.y,
+        shadow.blur,
+        shadow.color,
+        shadow.opacity / 100,
+      );
       if (wordIndex === currentIndex) {
         wordSpan.classList.add("active");
+        wordSpan.style.textShadow = "none";
       } else if (wordIndex > currentIndex) {
         wordSpan.classList.add("future");
         wordSpan.style.color = hexToRgba(style.future_color, style.future_opacity);
         wordSpan.style.textShadow = buildPreviewTextShadow(
           style.outline_size,
           hexToRgba(style.outline_color, style.future_opacity),
-          style.shadow_size,
-          Number(style.future_opacity) / 100,
+          shadow.x,
+          shadow.y,
+          shadow.blur,
+          shadow.color,
+          (shadow.opacity / 100) * (Number(style.future_opacity) / 100),
         );
       }
       wordSpan.textContent = style.uppercase ? word.text.toUpperCase() : word.text;
@@ -1172,14 +1410,8 @@ async function boot() {
     const position = refs.styleForm.elements.position.value;
     applyStylePatch({ position, anchor_y_pct: positionToAnchorY(position) });
   });
-  refs.fontFamilySelect.addEventListener("change", () => {
-    if (!refs.fontFamilySelect.value) {
-      return;
-    }
-    refs.fontFamilyInput.value = refs.fontFamilySelect.value;
-    const style = styleFromForm();
-    applyPreviewStyle(style);
-    renderCaptionOverlay();
+  refs.fontFamilyTrigger.addEventListener("click", () => {
+    toggleFontPicker();
   });
   refs.styleForm.addEventListener("input", () => {
     const style = styleFromForm();
@@ -1216,6 +1448,7 @@ async function boot() {
     });
   });
   syncAllHexInputs();
+  bindFontPickerOptions();
   window.addEventListener("resize", updateVideoStageSize);
   window.addEventListener("pointermove", handlePointerMove);
   window.addEventListener("pointerup", handlePointerUp);
@@ -1224,7 +1457,11 @@ async function boot() {
       state.overlaySelected = false;
       renderCaptionOverlay();
     }
+    if (refs.fontFamilyPicker && !refs.fontFamilyPicker.contains(event.target)) {
+      toggleFontPicker(false);
+    }
   });
+  document.addEventListener("keydown", handleFontPickerTypeahead);
   refs.presetButtons.forEach((button) => {
     button.addEventListener("click", async () => {
       const preset = stylePresets[button.dataset.preset];

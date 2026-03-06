@@ -6,7 +6,7 @@ from app.config import DEFAULT_HOST, DEFAULT_PORT
 
 
 def main() -> None:
-    uvicorn.run("app.main:app", host=DEFAULT_HOST, port=DEFAULT_PORT, reload=False)
+    uvicorn.run("app.main:app", host=DEFAULT_HOST, port=DEFAULT_PORT, reload=True)
 
 
 if __name__ == "__main__":

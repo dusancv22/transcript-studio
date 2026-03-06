@@ -41,6 +41,11 @@ class CaptionStyle(BaseModel):
     outline_color: str = "#1B1020"
     outline_size: int = 3
     shadow_size: int = 0
+    shadow_x: int = 0
+    shadow_y: int = 0
+    shadow_blur: int = 0
+    shadow_color: str = "#000000"
+    shadow_opacity: int = 42
     position: Literal["top", "middle", "bottom"] = "bottom"
     bold: bool = True
     italic: bool = False
