@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Descript Clone Prototype</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="sidebar-header">
+          <p class="eyebrow">Prototype</p>
+          <h1>Transcript Studio</h1>
+          <p class="muted">Word-timed transcript editing and caption exports.</p>
+        </div>
+
+        <section class="panel">
+          <h2>Import Video</h2>
+          <form id="pathImportForm" class="stacked-form">
+            <label>
+              <span>Local video path</span>
+              <input
+                id="videoPathInput"
+                name="videoPath"
+                type="text"
+                placeholder="C:\Videos\clip.mp4"
+                required
+              />
+            </label>
+            <label>
+              <span>Project title</span>
+              <input id="titleInput" name="title" type="text" placeholder="Optional" />
+            </label>
+            <button type="submit">Import From Path</button>
+          </form>
+
+          <div class="divider"><span>or</span></div>
+
+          <form id="fileImportForm" class="stacked-form">
+            <label class="file-label">
+              <span>Select local file</span>
+              <input id="videoFileInput" name="video" type="file" accept="video/*,audio/*" required />
+            </label>
+            <button type="submit" class="secondary">Upload And Import</button>
+          </form>
+        </section>
+
+        <section class="panel">
+          <div class="panel-heading">
+            <h2>Projects</h2>
+            <button id="refreshProjectsButton" class="ghost">Refresh</button>
+          </div>
+          <div id="projectList" class="project-list"></div>
+        </section>
+      </aside>
+
+      <main class="workspace">
+        <header class="workspace-header panel">
+          <div>
+            <p class="eyebrow">Current Project</p>
+            <h2 id="projectTitle">No project loaded</h2>
+            <p id="projectMeta" class="muted">Import a video to generate a transcript with word timings.</p>
+          </div>
+          <div id="statusPill" class="status-pill">Idle</div>
+        </header>
+
+        <section class="hero-strip panel">
+          <div class="hero-copy">
+            <p class="eyebrow">Workflow</p>
+            <h2>Transcribe, correct, style, export.</h2>
+            <p class="muted">
+              This interface keeps the transcript, caption overlay, and export files driven by the same word timing data.
+            </p>
+          </div>
+          <div id="heroMetrics" class="hero-metrics">
+            <article class="metric-card">
+              <span class="metric-label">Duration</span>
+              <strong>00:00.0</strong>
+            </article>
+            <article class="metric-card">
+              <span class="metric-label">Segments</span>
+              <strong>0</strong>
+            </article>
+            <article class="metric-card">
+              <span class="metric-label">Caption cues</span>
+              <strong>0</strong>
+            </article>
+          </div>
+        </section>
+
+        <section class="workspace-grid">
+          <section class="panel transcript-panel">
+            <div class="panel-heading">
+              <h2>Transcript</h2>
+              <p class="muted">Click any word to jump playback. Edit segment text and keep timings attached.</p>
+            </div>
+            <div class="transcript-toolbar">
+              <label class="search-field">
+                <span>Search transcript</span>
+                <input id="transcriptSearch" type="search" placeholder="Find a word or phrase" />
+              </label>
+              <button id="jumpCurrentButton" class="ghost" type="button">Jump To Current</button>
+            </div>
+            <div id="transcriptContainer" class="transcript-container empty">
+              <p>Transcript cards will appear here after import.</p>
+            </div>
+          </section>
+
+          <section class="panel preview-panel">
+            <div class="panel-heading">
+              <h2>Preview</h2>
+              <p class="muted">Live overlay mirrors the caption export logic.</p>
+            </div>
+
+            <div class="video-stage-shell">
+              <div id="videoStage" class="video-stage">
+                <video id="videoPlayer" controls playsinline preload="metadata"></video>
+                <div id="captionOverlay" class="caption-overlay"></div>
+              </div>
+            </div>
+            <p class="preview-help muted">Click the live captions to select them, drag to move them, then use the inline controls or the fields below and save when you’re happy.</p>
+
+            <div class="timeline-panel">
+              <div class="panel-heading tight">
+                <h2>Caption Timeline</h2>
+                <p id="timelineMeta" class="muted">No caption chunks yet.</p>
+              </div>
+              <div id="captionTimeline" class="caption-timeline"></div>
+            </div>
+
+            <div class="panel-heading tight">
+              <h2>Caption Style</h2>
+              <button id="saveStyleButton" class="ghost">Save Style</button>
+            </div>
+
+            <div class="preset-row">
+              <button type="button" class="preset-chip" data-preset="descript-pop">Descript Pop</button>
+              <button type="button" class="preset-chip" data-preset="clean-lower-third">Clean Lower Third</button>
+              <button type="button" class="preset-chip" data-preset="bold-poster">Bold Poster</button>
+            </div>
+
+            <form id="styleForm" class="style-grid">
+              <label>
+                <span>Font family</span>
+                <div class="font-family-stack">
+                  <div class="inline-field">
+                    <select id="fontFamilySelect">
+                      <option value="">Choose a font</option>
+                      <option value="Trebuchet MS">Trebuchet MS</option>
+                      <option value="Segoe UI">Segoe UI</option>
+                      <option value="Arial">Arial</option>
+                      <option value="Arial Black">Arial Black</option>
+                      <option value="Tahoma">Tahoma</option>
+                      <option value="Verdana">Verdana</option>
+                      <option value="Georgia">Georgia</option>
+                      <option value="Times New Roman">Times New Roman</option>
+                      <option value="Impact">Impact</option>
+                    </select>
+                    <button id="loadFontsButton" type="button" class="ghost inline-action">Load Fonts</button>
+                  </div>
+                  <input id="fontFamilyInput" name="font_family" type="text" value="Trebuchet MS" />
+                </div>
+              </label>
+              <label>
+                <span>Font size</span>
+                <input name="font_size" type="number" min="24" max="120" value="56" />
+              </label>
+              <label>
+                <span>Text color</span>
+                <div class="color-field">
+                  <input id="textColorInput" name="text_color" type="color" value="#ffffff" />
+                  <input
+                    type="text"
+                    class="color-hex-input"
+                    data-color-target="textColorInput"
+                    value="#FFFFFF"
+                    placeholder="#FFFFFF"
+                    spellcheck="false"
+                    autocomplete="off"
+                  />
+                </div>
+              </label>
+              <label>
+                <span>Active word</span>
+                <div class="color-field">
+                  <input id="activeColorInput" name="active_color" type="color" value="#ff4f9a" />
+                  <input
+                    type="text"
+                    class="color-hex-input"
+                    data-color-target="activeColorInput"
+                    value="#FF4F9A"
+                    placeholder="#FF4F9A"
+                    spellcheck="false"
+                    autocomplete="off"
+                  />
+                </div>
+              </label>
+              <label>
+                <span>Future words</span>
+                <div class="color-field">
+                  <input id="futureColorInput" name="future_color" type="color" value="#fdecf5" />
+                  <input
+                    type="text"
+                    class="color-hex-input"
+                    data-color-target="futureColorInput"
+                    value="#FDECF5"
+                    placeholder="#FDECF5"
+                    spellcheck="false"
+                    autocomplete="off"
+                  />
+                </div>
+              </label>
+              <label>
+                <span>Future word opacity <strong id="futureOpacityValue">100%</strong></span>
+                <input name="future_opacity" type="range" min="0" max="100" step="1" value="100" />
+              </label>
+              <label>
+                <span>Outline</span>
+                <div class="color-field">
+                  <input id="outlineColorInput" name="outline_color" type="color" value="#1b1020" />
+                  <input
+                    type="text"
+                    class="color-hex-input"
+                    data-color-target="outlineColorInput"
+                    value="#1B1020"
+                    placeholder="#1B1020"
+                    spellcheck="false"
+                    autocomplete="off"
+                  />
+                </div>
+              </label>
+              <label>
+                <span>Outline size</span>
+                <input name="outline_size" type="number" min="0" max="12" value="3" />
+              </label>
+              <label>
+                <span>Shadow</span>
+                <input name="shadow_size" type="number" min="0" max="12" value="0" />
+              </label>
+              <label>
+                <span>Position</span>
+                <select name="position">
+                  <option value="top">Top</option>
+                  <option value="middle">Middle</option>
+                  <option value="bottom" selected>Bottom</option>
+                </select>
+              </label>
+              <label>
+                <span>Max words per caption</span>
+                <input name="max_words_per_caption" type="number" min="2" max="12" value="6" />
+              </label>
+              <label>
+                <span>Max chars per line</span>
+                <input name="max_chars_per_line" type="number" min="12" max="40" value="24" />
+              </label>
+              <label>
+                <span>Max caption duration</span>
+                <input name="max_duration" type="number" min="1" max="6" step="0.1" value="2.8" />
+              </label>
+              <label>
+                <span>Gap threshold</span>
+                <input name="gap_threshold" type="number" min="0.1" max="1" step="0.05" value="0.35" />
+              </label>
+              <label>
+                <span>Safe top/bottom inset</span>
+                <input name="padding_v" type="number" min="0" max="200" value="60" />
+              </label>
+              <label>
+                <span>Caption width (%)</span>
+                <input name="box_width_pct" type="number" min="30" max="96" step="1" value="78" />
+              </label>
+              <label>
+                <span>X position (%)</span>
+                <input name="anchor_x_pct" type="number" min="5" max="95" step="0.5" value="50" />
+              </label>
+              <label>
+                <span>Y position (%)</span>
+                <input name="anchor_y_pct" type="number" min="8" max="92" step="0.5" value="86" />
+              </label>
+              <label class="check-field">
+                <input name="bold" type="checkbox" checked />
+                <span>Bold</span>
+              </label>
+              <label class="check-field">
+                <input name="italic" type="checkbox" />
+                <span>Italic</span>
+              </label>
+              <label class="check-field">
+                <input name="uppercase" type="checkbox" />
+                <span>Uppercase</span>
+              </label>
+            </form>
+
+            <div class="panel-heading tight">
+              <h2>Exports</h2>
+            </div>
+            <div class="export-actions">
+              <button id="exportCaptionsButton" class="secondary">Export ASS + SRT</button>
+              <button id="burnVideoButton">Burn Captions Into MP4</button>
+            </div>
+            <div id="exportLinks" class="export-links muted">No exports yet.</div>
+          </section>
+        </section>
+      </main>
+    </div>
+
+    <script src="/static/app.js" defer></script>
+  </body>
+</html>

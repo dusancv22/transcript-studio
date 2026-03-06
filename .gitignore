@@ -1,0 +1,7 @@
+.venv/
+.tmp/
+__pycache__/
+*.pyc
+data/projects/
+server.out.log
+server.err.log
