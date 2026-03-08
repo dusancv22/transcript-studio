@@ -11,6 +11,7 @@ const state = {
   fontPickerTypeTimer: null,
   exportPresetTypeBuffer: "",
   exportPresetTypeTimer: null,
+  globalPresets: {},
   timelineWindowStart: 0,
   timelineWindowSize: 12,
   timelineFollowCurrent: true,
@@ -67,6 +68,10 @@ const refs = {
   positionMenu: document.querySelector("#positionMenu"),
   loadFontsButton: document.querySelector("#loadFontsButton"),
   saveStyleButton: document.querySelector("#saveStyleButton"),
+  presetPicker: document.querySelector("#presetPicker"),
+  presetTrigger: document.querySelector("#presetTrigger"),
+  presetMenu: document.querySelector("#presetMenu"),
+  savePresetButton: document.querySelector("#savePresetButton"),
   exportTextButton: document.querySelector("#exportTextButton"),
   burnVideoButton: document.querySelector("#burnVideoButton"),
   videoExportPresetPicker: document.querySelector("#videoExportPresetPicker"),
@@ -2208,6 +2213,103 @@ async function saveStyle() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Global style presets
+// ---------------------------------------------------------------------------
+
+async function loadPresetList() {
+  try {
+    const presets = await api("/api/styles");
+    state.globalPresets = presets;
+    renderPresetMenu();
+  } catch (error) {
+    console.error("Failed to load presets:", error);
+  }
+}
+
+function renderPresetMenu() {
+  const presets = state.globalPresets || {};
+  const names = Object.keys(presets);
+  refs.presetMenu.innerHTML = "";
+
+  if (!names.length) {
+    refs.presetTrigger.textContent = "No presets saved";
+    return;
+  }
+
+  refs.presetTrigger.textContent = `Presets (${names.length})`;
+
+  names.forEach((name) => {
+    const row = document.createElement("div");
+    row.className = "preset-option-row";
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "font-picker-option preset-load-btn";
+    btn.textContent = name;
+    btn.addEventListener("click", () => {
+      applyGlobalPreset(name);
+      refs.presetMenu.hidden = true;
+    });
+
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "ghost preset-delete-btn";
+    del.textContent = "\u00d7";
+    del.title = "Delete preset";
+    del.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      await deletePreset(name);
+    });
+
+    row.append(btn, del);
+    refs.presetMenu.append(row);
+  });
+}
+
+function applyGlobalPreset(name) {
+  const presets = state.globalPresets || {};
+  const style = presets[name];
+  if (!style) return;
+
+  populateStyleForm(style);
+  const current = styleFromForm();
+  applyPreviewStyle(current);
+  renderCaptionOverlay();
+  schedulePreviewLayoutRefresh(current);
+  schedulePreviewFrame(current);
+}
+
+async function savePreset() {
+  const name = prompt("Preset name:");
+  if (!name || !name.trim()) return;
+
+  try {
+    const style = styleFromForm();
+    const presets = await api("/api/styles", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name.trim(), caption_style: style }),
+    });
+    state.globalPresets = presets;
+    renderPresetMenu();
+  } catch (error) {
+    alert("Failed to save preset: " + error.message);
+  }
+}
+
+async function deletePreset(name) {
+  try {
+    const presets = await api(`/api/styles/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    });
+    state.globalPresets = presets;
+    renderPresetMenu();
+  } catch (error) {
+    alert("Failed to delete preset: " + error.message);
+  }
+}
+
 async function exportCaptions() {
   if (!state.project) {
     return;
@@ -2364,24 +2466,32 @@ function applyDebugSeek() {
 // ── Custom Color Picker ──
 
 const ColorPicker = (() => {
-  const STORAGE_KEY = "descript_color_swatches";
   let activePopover = null;
   let activeContext = null;
+  let cachedSwatches = [];
 
   function loadSwatches() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
+    return cachedSwatches;
   }
 
   function saveSwatches(swatches) {
+    cachedSwatches = swatches;
+    // Fire-and-forget sync to server
+    fetch("/api/colors", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ colors: swatches }),
+    }).catch(() => {});
+  }
+
+  async function fetchSwatchesFromServer() {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(swatches));
+      const resp = await fetch("/api/colors");
+      if (resp.ok) {
+        cachedSwatches = await resp.json();
+      }
     } catch {
-      // localStorage may be unavailable
+      // Keep cached (empty) on failure
     }
   }
 
@@ -2806,13 +2916,17 @@ const ColorPicker = (() => {
     });
   }
 
-  return { init, closePopover };
+  return { init, closePopover, fetchSwatchesFromServer };
 })();
 
 async function boot() {
   refs.importButton.addEventListener("click", () => refs.videoFileInput.click());
   refs.videoFileInput.addEventListener("change", handleFileSelected);
   refs.saveStyleButton.addEventListener("click", saveStyle);
+  refs.savePresetButton.addEventListener("click", savePreset);
+  refs.presetTrigger.addEventListener("click", () => {
+    refs.presetMenu.hidden = !refs.presetMenu.hidden;
+  });
   refs.loadFontsButton.addEventListener("click", loadSystemFonts);
   refs.exportTextButton.addEventListener("click", exportText);
   refs.burnVideoButton.addEventListener("click", burnVideo);
@@ -2851,6 +2965,9 @@ async function boot() {
   document.addEventListener("click", (e) => {
     if (!refs.positionTrigger.contains(e.target) && !refs.positionMenu.contains(e.target)) {
       refs.positionMenu.hidden = true;
+    }
+    if (!refs.presetPicker.contains(e.target)) {
+      refs.presetMenu.hidden = true;
     }
   });
   refs.fontFamilyTrigger.addEventListener("click", () => {
@@ -2953,6 +3070,7 @@ async function boot() {
   });
 
   await refreshProjects();
+  await loadPresetList();
   const debugProjectId = debugParams.get("project_id");
   if (debugProjectId) {
     const debugProject = state.projects.find((p) => p.id === debugProjectId);
@@ -2997,7 +3115,8 @@ document.querySelectorAll('#styleForm input[type="number"]').forEach((input) => 
 });
 
 // Initialize custom color pickers before boot
-ColorPicker.init();
+// Load global color swatches from server, then initialize pickers
+ColorPicker.fetchSwatchesFromServer().then(() => ColorPicker.init());
 
 boot().catch((error) => {
   setStatus("Startup failed");

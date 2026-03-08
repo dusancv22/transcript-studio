@@ -191,7 +191,7 @@ label {
 /* ── Layout shell ── */
 .app-shell {
   display: grid;
-  grid-template-columns: 220px 1fr;
+  grid-template-columns: 260px 1fr;
   min-height: 100vh;
 }
 
@@ -292,7 +292,7 @@ label {
 
 .workspace-grid {
   display: grid;
-  grid-template-columns: minmax(240px, 0.7fr) minmax(360px, 1.2fr) minmax(260px, 0.8fr);
+  grid-template-columns: minmax(320px, 1fr) minmax(360px, 1.6fr) minmax(320px, 1fr);
   gap: 10px;
 }
 
@@ -304,6 +304,50 @@ label {
   align-content: start;
   overflow-y: auto;
   max-height: calc(100vh - 80px);
+}
+
+/* ── Global preset bar ── */
+.preset-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  margin-bottom: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--panel-border);
+}
+
+.preset-bar .preset-picker {
+  flex: 1;
+  min-width: 0;
+}
+
+.preset-option-row {
+  display: flex;
+  align-items: center;
+  gap: 0;
+}
+
+.preset-option-row .preset-load-btn {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preset-delete-btn {
+  flex-shrink: 0;
+  width: 28px;
+  font-size: 1rem;
+  opacity: 0.45;
+  padding: 4px 0;
+}
+
+.preset-delete-btn:hover {
+  opacity: 1;
+  color: var(--accent);
 }
 
 /* ── Compact style form (settings panel) ── */

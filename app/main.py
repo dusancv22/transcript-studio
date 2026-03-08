@@ -62,6 +62,81 @@ transcriber = TranscriptionService(
     model_path=DEFAULT_MODEL_PATH,
 )
 
+# ---------------------------------------------------------------------------
+# Global style presets
+# ---------------------------------------------------------------------------
+GLOBAL_STYLES_FILE = PROJECTS_DIR / "global_styles.json"
+
+
+def _load_global_styles() -> dict[str, dict]:
+    if GLOBAL_STYLES_FILE.exists():
+        return json.loads(GLOBAL_STYLES_FILE.read_text(encoding="utf-8"))
+    return {}
+
+
+def _save_global_styles(styles: dict[str, dict]) -> None:
+    GLOBAL_STYLES_FILE.write_text(
+        json.dumps(styles, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+
+class SavePresetRequest(BaseModel):
+    name: str
+    caption_style: CaptionStyle
+
+
+@app.get("/api/styles")
+def list_global_styles() -> dict:
+    return _load_global_styles()
+
+
+@app.post("/api/styles")
+def save_global_style(payload: SavePresetRequest) -> dict:
+    styles = _load_global_styles()
+    styles[payload.name] = payload.caption_style.model_dump(mode="json")
+    _save_global_styles(styles)
+    return styles
+
+
+@app.delete("/api/styles/{name}")
+def delete_global_style(name: str) -> dict:
+    styles = _load_global_styles()
+    styles.pop(name, None)
+    _save_global_styles(styles)
+    return styles
+
+
+GLOBAL_COLORS_FILE = PROJECTS_DIR / "global_colors.json"
+
+
+def _load_global_colors() -> list[str]:
+    if GLOBAL_COLORS_FILE.exists():
+        return json.loads(GLOBAL_COLORS_FILE.read_text(encoding="utf-8"))
+    return []
+
+
+def _save_global_colors(colors: list[str]) -> None:
+    GLOBAL_COLORS_FILE.write_text(
+        json.dumps(colors, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+
+class SaveColorsRequest(BaseModel):
+    colors: list[str]
+
+
+@app.get("/api/colors")
+def list_global_colors() -> list[str]:
+    return _load_global_colors()
+
+
+@app.put("/api/colors")
+def update_global_colors(payload: SaveColorsRequest) -> list[str]:
+    _save_global_colors(payload.colors)
+    return payload.colors
+
 
 def build_project(video_path: Path, title: str | None = None) -> TranscriptProject:
     project_id = make_id("proj")
