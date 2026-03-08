@@ -27,9 +27,13 @@ const state = {
 };
 
 const refs = {
-  fileImportForm: document.querySelector("#fileImportForm"),
   videoFileInput: document.querySelector("#videoFileInput"),
-  videoFileName: document.querySelector("#videoFileName"),
+  importButton: document.querySelector("#importButton"),
+  importButtonLabel: document.querySelector("#importButtonLabel"),
+  importProgress: document.querySelector("#importProgress"),
+  importProgressLabel: document.querySelector("#importProgressLabel"),
+  importProgressPct: document.querySelector("#importProgressPct"),
+  importProgressFill: document.querySelector("#importProgressFill"),
   projectList: document.querySelector("#projectList"),
   projectTitle: document.querySelector("#projectTitle"),
   projectMeta: document.querySelector("#projectMeta"),
@@ -37,7 +41,6 @@ const refs = {
   transcriptContainer: document.querySelector("#transcriptContainer"),
   transcriptSearch: document.querySelector("#transcriptSearch"),
   jumpCurrentButton: document.querySelector("#jumpCurrentButton"),
-  statusPill: document.querySelector("#statusPill"),
   videoStage: document.querySelector("#videoStage"),
   videoPlayer: document.querySelector("#videoPlayer"),
   captionOverlay: document.querySelector("#captionOverlay"),
@@ -59,9 +62,12 @@ const refs = {
   fontVariantPicker: document.querySelector("#fontVariantPicker"),
   fontVariantTrigger: document.querySelector("#fontVariantTrigger"),
   fontVariantMenu: document.querySelector("#fontVariantMenu"),
+  positionInput: document.querySelector("#positionInput"),
+  positionTrigger: document.querySelector("#positionTrigger"),
+  positionMenu: document.querySelector("#positionMenu"),
   loadFontsButton: document.querySelector("#loadFontsButton"),
   saveStyleButton: document.querySelector("#saveStyleButton"),
-  exportCaptionsButton: document.querySelector("#exportCaptionsButton"),
+  exportTextButton: document.querySelector("#exportTextButton"),
   burnVideoButton: document.querySelector("#burnVideoButton"),
   videoExportPresetPicker: document.querySelector("#videoExportPresetPicker"),
   videoExportPreset: document.querySelector("#videoExportPreset"),
@@ -168,8 +174,12 @@ const stylePresets = {
   },
 };
 
-function setStatus(message) {
-  refs.statusPill.textContent = message;
+function setStatus(_message) {}
+
+function syncPositionPicker(value) {
+  refs.positionInput.value = value;
+  const label = value.charAt(0).toUpperCase() + value.slice(1);
+  refs.positionTrigger.textContent = label;
 }
 
 function updateVideoExportHint() {
@@ -207,6 +217,16 @@ function syncAllHexInputs() {
   refs.colorHexInputs.forEach((hexInput) => {
     const colorInput = document.getElementById(hexInput.dataset.colorTarget);
     syncHexInputFromColorInput(colorInput, hexInput);
+  });
+}
+
+function syncAllColorSwatches() {
+  document.querySelectorAll("#styleForm .color-field").forEach((field) => {
+    const colorInput = field.querySelector('input[type="color"]');
+    const swatch = field.querySelector(".cp-swatch");
+    if (colorInput && swatch) {
+      swatch.style.background = colorInput.value;
+    }
   });
 }
 
@@ -968,13 +988,22 @@ function resolveShadowSettings(style) {
   };
 }
 
-function syncVideoFileSelection() {
-  if (!refs.videoFileName || !refs.videoFileInput) {
-    return;
-  }
+// ---------------------------------------------------------------------------
+// Import progress UI helpers
+// ---------------------------------------------------------------------------
 
-  const file = refs.videoFileInput.files?.[0];
-  refs.videoFileName.textContent = file ? file.name : "No file selected yet";
+function showImportProgress(phase, label, pct) {
+  refs.importProgress.hidden = false;
+  refs.importProgress.dataset.phase = phase;
+  refs.importProgressLabel.textContent = label;
+  refs.importProgressPct.textContent = pct != null ? `${pct}%` : "";
+  refs.importProgressFill.style.width = `${pct || 0}%`;
+}
+
+function hideImportProgress() {
+  refs.importProgress.hidden = true;
+  delete refs.importProgress.dataset.phase;
+  refs.importProgressFill.style.width = "0%";
 }
 
 async function loadSystemFonts() {
@@ -1159,7 +1188,7 @@ function populateStyleForm(style) {
     }
   });
 
-  refs.styleForm.elements.position.value = anchorYToPosition(Number(normalizedStyle.anchor_y_pct));
+  syncPositionPicker(anchorYToPosition(Number(normalizedStyle.anchor_y_pct)));
   syncFontFamilySelect(normalizedStyle.font_family);
   const variantMap = normalizedStyle.font_family && state.systemFontMap[normalizedStyle.font_family];
   if (variantMap) {
@@ -1167,6 +1196,7 @@ function populateStyleForm(style) {
   }
   syncFontVariantSelect(normalizedStyle.font_variant || "");
   syncAllHexInputs();
+  syncAllColorSwatches();
   applyPreviewStyle(normalizedStyle);
 }
 
@@ -1193,6 +1223,20 @@ function renderProjects() {
       await loadProject(button.dataset.projectId);
     });
   });
+}
+
+function renderDashboardState() {
+  state.project = null;
+  refs.videoPlayer.removeAttribute("src");
+  refs.videoPlayer.load();
+  refs.captionOverlay.innerHTML = "";
+  refs.captionTimeline.innerHTML = "";
+  hidePreviewFrame();
+  renderProjectMeta();
+  refs.transcriptContainer.classList.add("empty");
+  refs.transcriptContainer.innerHTML =
+    "<p>Select a project from the sidebar, or import a new video to get started.</p>";
+  setStatus("Ready");
 }
 
 function renderProjectMeta() {
@@ -1254,7 +1298,7 @@ function applyStylePatch(patch, render = true) {
   });
 
   if (patch.anchor_y_pct !== undefined && patch.position === undefined) {
-    refs.styleForm.elements.position.value = anchorYToPosition(Number(patch.anchor_y_pct));
+    syncPositionPicker(anchorYToPosition(Number(patch.anchor_y_pct)));
   }
 
   if (patch.position !== undefined && patch.anchor_y_pct === undefined) {
@@ -1377,10 +1421,12 @@ async function saveSegment(segmentId, text) {
     }),
   });
 
+  // Preserve current form style — don't reset to server-stored style
+  const currentStyle = styleFromForm();
   state.project = project;
+  state.project.caption_style = currentStyle;
   clearPreviewLayoutData();
-  await refreshPreviewLayout(project.caption_style, { render: false });
-  populateStyleForm(project.caption_style);
+  await refreshPreviewLayout(currentStyle, { render: false });
   renderProjectMeta();
   renderProjects();
   renderTranscript();
@@ -1573,7 +1619,7 @@ function startCaptionDrag(event) {
     return;
   }
 
-  if (event.target.closest(".caption-editor-toolbar")) {
+  if (event.target.closest(".caption-editor-toolbar") || event.target.closest(".caption-resize-handle")) {
     return;
   }
 
@@ -1596,6 +1642,19 @@ function startCaptionDrag(event) {
   refs.captionPreviewFrame.classList.remove("active");
   refs.captionOverlay.classList.add("drag-active");
   state.previewFrameActive = false;
+}
+
+function startCaptionResize(event, side) {
+  event.preventDefault();
+  event.stopPropagation();
+  const stageRect = refs.videoStage.getBoundingClientRect();
+  const style = styleFromForm();
+  const startX = event.clientX;
+  const startWidthPct = Number(style.box_width_pct);
+  const stageWidth = stageRect.width;
+  const captionFrame = refs.captionOverlay.querySelector(".caption-frame");
+  state.resizeState = { side, startX, startWidthPct, stageWidth, captionFrame };
+  if (captionFrame) captionFrame.classList.add("is-resizing");
 }
 
 function makeToolbarButton(label, onClick) {
@@ -1823,6 +1882,16 @@ function renderCaptionOverlay() {
 
   if (state.overlaySelected) {
     frame.append(createCaptionToolbar(style));
+    // Resize handles on left and right edges
+    const leftHandle = document.createElement("div");
+    leftHandle.className = "caption-resize-handle caption-resize-left";
+    leftHandle.addEventListener("pointerdown", (e) => startCaptionResize(e, "left"));
+    frame.append(leftHandle);
+
+    const rightHandle = document.createElement("div");
+    rightHandle.className = "caption-resize-handle caption-resize-right";
+    rightHandle.addEventListener("pointerdown", (e) => startCaptionResize(e, "right"));
+    frame.append(rightHandle);
   }
 
   const children = [];
@@ -1873,6 +1942,20 @@ function updatePlaybackUI() {
 }
 
 function handlePointerMove(event) {
+  if (state.resizeState) {
+    const { side, startX, startWidthPct, stageWidth, captionFrame } = state.resizeState;
+    const dx = event.clientX - startX;
+    const dPct = (dx / stageWidth) * 100;
+    const newWidth = clamp(Math.round(side === "right" ? startWidthPct + dPct * 2 : startWidthPct - dPct * 2), 30, 96);
+    const input = refs.styleForm.elements.box_width_pct;
+    if (input) input.value = newWidth;
+    // Scale the frame from center — visually symmetric, works with both pixel and % layouts
+    if (captionFrame) {
+      const scaleFactor = newWidth / startWidthPct;
+      captionFrame.style.transform = `translate(-50%, -50%) scaleX(${scaleFactor})`;
+    }
+    return;
+  }
   if (!state.dragState) {
     return;
   }
@@ -1923,6 +2006,17 @@ function handlePointerMove(event) {
 }
 
 function handlePointerUp() {
+  if (state.resizeState) {
+    const { captionFrame } = state.resizeState;
+    if (captionFrame) {
+      captionFrame.style.transform = "";
+      captionFrame.classList.remove("is-resizing");
+    }
+    state.resizeState = null;
+    const finalWidth = Number(refs.styleForm.elements.box_width_pct.value);
+    applyStylePatch({ box_width_pct: finalWidth });
+    return;
+  }
   if (!state.dragState) {
     return;
   }
@@ -1982,6 +2076,9 @@ async function loadProject(projectId) {
   setExportProgress("idle");
   populateStyleForm(project.caption_style);
   await refreshPreviewLayout(project.caption_style, { render: false });
+  // Unhide grid BEFORE sizing so elements have real dimensions
+  document.getElementById("workspaceGrid").hidden = false;
+  document.querySelector(".workspace-header-right").hidden = false;
   updateVideoStageSize();
   renderProjects();
   renderProjectMeta();
@@ -1993,35 +2090,91 @@ async function loadProject(projectId) {
   setStatus("Project loaded");
 }
 
-async function importFromFile(event) {
-  event.preventDefault();
-  const file = refs.videoFileInput.files[0];
-  if (!file) {
-    return;
-  }
-
-  setStatus("Uploading and transcribing...");
-  const formData = new FormData();
-  formData.append("video", file);
+async function uploadAndImport(file) {
+  refs.importButton.disabled = true;
+  refs.importButtonLabel.textContent = "Importing...";
+  showImportProgress("uploading", "Uploading file...", 0);
+  setStatus("Uploading...");
 
   try {
-    const response = await fetch("/api/projects/import-file", {
+    // Use fetch with streaming reader for SSE progress
+    const formData = new FormData();
+    formData.append("video", file);
+
+    const response = await fetch("/api/projects/import-file-stream", {
       method: "POST",
       body: formData,
     });
     if (!response.ok) {
-      const payload = await response.json();
-      throw new Error(payload.detail || "Upload failed.");
+      throw new Error("Upload failed.");
     }
-    const project = await response.json();
-    refs.fileImportForm.reset();
-    syncVideoFileSelection();
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let projectId = null;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        let event;
+        try {
+          event = JSON.parse(line.slice(6));
+        } catch {
+          continue;
+        }
+
+        if (event.phase === "uploading") {
+          showImportProgress("uploading", "Upload complete", 100);
+        } else if (event.phase === "extracting_audio") {
+          showImportProgress("extracting", "Extracting audio...", null);
+          setStatus("Extracting audio...");
+        } else if (event.phase === "probing") {
+          showImportProgress("extracting", "Analyzing media...", null);
+        } else if (event.phase === "transcribing") {
+          const pct = event.progress || 0;
+          const segs = event.segments || 0;
+          showImportProgress("transcribing", `Transcribing... (${segs} segments)`, pct);
+          setStatus(`Transcribing... ${pct}%`);
+        } else if (event.phase === "complete") {
+          projectId = event.project_id;
+          showImportProgress("complete", "Done!", 100);
+          setStatus("Import complete");
+        } else if (event.phase === "error") {
+          throw new Error(event.detail || "Import failed.");
+        }
+      }
+    }
+
+    if (!projectId) {
+      throw new Error("Import completed but no project was created.");
+    }
+
+    refs.videoFileInput.value = "";
     await refreshProjects();
-    state.project = project;
-    await loadProject(project.id);
+    await loadProject(projectId);
+
+    setTimeout(hideImportProgress, 2000);
   } catch (error) {
+    showImportProgress("error", error.message, 0);
     setStatus("Import failed");
-    alert(error.message);
+  } finally {
+    refs.importButton.disabled = false;
+    refs.importButtonLabel.textContent = "Upload and Import";
+  }
+}
+
+function handleFileSelected() {
+  const file = refs.videoFileInput.files?.[0];
+  if (file) {
+    uploadAndImport(file);
   }
 }
 
@@ -2069,6 +2222,30 @@ async function exportCaptions() {
     setStatus("Captions exported");
   } catch (error) {
     setStatus("Export failed");
+    alert(error.message);
+  }
+}
+
+async function exportText() {
+  if (!state.project) {
+    return;
+  }
+
+  try {
+    const response = await fetch(`/api/projects/${state.project.id}/exports/text`);
+    if (!response.ok) {
+      throw new Error("Failed to export text");
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${state.project.title || "transcript"}.txt`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch (error) {
     alert(error.message);
   }
 }
@@ -2184,12 +2361,460 @@ function applyDebugSeek() {
   refs.videoPlayer.addEventListener("loadedmetadata", seekVideo, { once: true });
 }
 
+// ── Custom Color Picker ──
+
+const ColorPicker = (() => {
+  const STORAGE_KEY = "descript_color_swatches";
+  let activePopover = null;
+  let activeContext = null;
+
+  function loadSwatches() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveSwatches(swatches) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(swatches));
+    } catch {
+      // localStorage may be unavailable
+    }
+  }
+
+  // Color conversion helpers
+  function hsvToRgb(h, s, v) {
+    h = ((h % 360) + 360) % 360;
+    s = Math.max(0, Math.min(1, s));
+    v = Math.max(0, Math.min(1, v));
+    const c = v * s;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const m = v - c;
+    let r, g, b;
+    if (h < 60) { r = c; g = x; b = 0; }
+    else if (h < 120) { r = x; g = c; b = 0; }
+    else if (h < 180) { r = 0; g = c; b = x; }
+    else if (h < 240) { r = 0; g = x; b = c; }
+    else if (h < 300) { r = x; g = 0; b = c; }
+    else { r = c; g = 0; b = x; }
+    return [
+      Math.round((r + m) * 255),
+      Math.round((g + m) * 255),
+      Math.round((b + m) * 255),
+    ];
+  }
+
+  function rgbToHsv(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const d = max - min;
+    let h = 0;
+    if (d !== 0) {
+      if (max === r) h = 60 * (((g - b) / d) % 6);
+      else if (max === g) h = 60 * ((b - r) / d + 2);
+      else h = 60 * ((r - g) / d + 4);
+    }
+    if (h < 0) h += 360;
+    const s = max === 0 ? 0 : d / max;
+    return [h, s, max];
+  }
+
+  function hexToRgbArr(hex) {
+    const clean = hex.replace("#", "");
+    let full = clean;
+    if (clean.length === 3) {
+      full = clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2];
+    }
+    return [
+      parseInt(full.substring(0, 2), 16) || 0,
+      parseInt(full.substring(2, 4), 16) || 0,
+      parseInt(full.substring(4, 6), 16) || 0,
+    ];
+  }
+
+  function rgbToHex(r, g, b) {
+    const toHex = (n) => n.toString(16).padStart(2, "0");
+    return `#${toHex(r)}${toHex(g)}${toHex(b)}`.toUpperCase();
+  }
+
+  function hexToHsv(hex) {
+    const [r, g, b] = hexToRgbArr(hex);
+    return rgbToHsv(r, g, b);
+  }
+
+  function hsvToHex(h, s, v) {
+    const [r, g, b] = hsvToRgb(h, s, v);
+    return rgbToHex(r, g, b);
+  }
+
+  // Close any open popover
+  function closePopover() {
+    if (activePopover) {
+      activePopover.remove();
+      activePopover = null;
+    }
+    if (activeContext) {
+      activeContext = null;
+    }
+  }
+
+  // Position popover near the swatch element
+  function positionPopover(popover, anchor) {
+    const rect = anchor.getBoundingClientRect();
+    const popW = 220;
+    const popH = 280;
+    let top = rect.bottom + 4;
+    let left = rect.left;
+
+    // If it would go off the right edge, shift left
+    if (left + popW > window.innerWidth - 8) {
+      left = window.innerWidth - popW - 8;
+    }
+    // If it would go off the bottom, show above instead
+    if (top + popH > window.innerHeight - 8) {
+      top = rect.top - popH - 4;
+    }
+    // Clamp to viewport
+    left = Math.max(8, left);
+    top = Math.max(8, top);
+
+    popover.style.top = `${top}px`;
+    popover.style.left = `${left}px`;
+  }
+
+  // Build the popover DOM
+  function createPopover(ctx) {
+    const pop = document.createElement("div");
+    pop.className = "cp-popover";
+
+    // Saturation/brightness area
+    const satArea = document.createElement("div");
+    satArea.className = "cp-sat-area";
+
+    const satWhite = document.createElement("div");
+    satWhite.className = "cp-sat-white";
+
+    const satBlack = document.createElement("div");
+    satBlack.className = "cp-sat-black";
+
+    const satThumb = document.createElement("div");
+    satThumb.className = "cp-sat-thumb";
+
+    satArea.appendChild(satWhite);
+    satArea.appendChild(satBlack);
+    satArea.appendChild(satThumb);
+
+    // Hue bar
+    const hueBar = document.createElement("div");
+    hueBar.className = "cp-hue-bar";
+
+    const hueThumb = document.createElement("div");
+    hueThumb.className = "cp-hue-thumb";
+
+    hueBar.appendChild(hueThumb);
+
+    // Hex input row
+    const hexRow = document.createElement("div");
+    hexRow.className = "cp-hex-row";
+
+    const hexLabel = document.createElement("span");
+    hexLabel.className = "cp-hex-label";
+    hexLabel.textContent = "HEX";
+
+    const hexInput = document.createElement("input");
+    hexInput.type = "text";
+    hexInput.className = "cp-hex-input";
+    hexInput.maxLength = 7;
+    hexInput.spellcheck = false;
+    hexInput.autocomplete = "off";
+
+    hexRow.appendChild(hexLabel);
+    hexRow.appendChild(hexInput);
+
+    // Swatches row
+    const swatchesRow = document.createElement("div");
+    swatchesRow.className = "cp-swatches-row";
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "cp-add-swatch";
+    addBtn.textContent = "+";
+    addBtn.title = "Save current color";
+
+    pop.appendChild(satArea);
+    pop.appendChild(hueBar);
+    pop.appendChild(hexRow);
+    pop.appendChild(swatchesRow);
+
+    // Internal state for this popover
+    const ps = {
+      h: 0, s: 0, v: 1,
+      satArea, satThumb, hueBar, hueThumb,
+      hexInput, swatchesRow, addBtn, pop,
+      draggingSat: false, draggingHue: false,
+    };
+
+    // Set initial color from context
+    const [h, s, v] = hexToHsv(ctx.colorInput.value || "#ffffff");
+    ps.h = h; ps.s = s; ps.v = v;
+
+    function updateUI() {
+      // Update sat area background hue
+      const pureHue = hsvToHex(ps.h, 1, 1);
+      satArea.style.background = pureHue;
+
+      // Position sat thumb
+      const satPctX = ps.s * 100;
+      const satPctY = (1 - ps.v) * 100;
+      satThumb.style.left = `${satPctX}%`;
+      satThumb.style.top = `${satPctY}%`;
+
+      // Position hue thumb
+      const huePct = (ps.h / 360) * 100;
+      hueThumb.style.left = `${huePct}%`;
+
+      // Update hex
+      const hex = hsvToHex(ps.h, ps.s, ps.v);
+      hexInput.value = hex;
+
+      // Update the actual form inputs
+      ctx.colorInput.value = hex.toLowerCase();
+      ctx.hexInput.value = hex;
+      ctx.swatch.style.background = hex;
+
+      // Dispatch input event on the color input so the style form reacts
+      ctx.colorInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+
+    // Saturation area interaction
+    function handleSatMove(e) {
+      const rect = satArea.getBoundingClientRect();
+      const x = Math.max(0, Math.min(e.clientX - rect.left, rect.width));
+      const y = Math.max(0, Math.min(e.clientY - rect.top, rect.height));
+      ps.s = x / rect.width;
+      ps.v = 1 - y / rect.height;
+      updateUI();
+    }
+
+    satArea.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      ps.draggingSat = true;
+      satArea.setPointerCapture(e.pointerId);
+      handleSatMove(e);
+    });
+
+    satArea.addEventListener("pointermove", (e) => {
+      if (!ps.draggingSat) return;
+      handleSatMove(e);
+    });
+
+    satArea.addEventListener("pointerup", (e) => {
+      ps.draggingSat = false;
+      satArea.releasePointerCapture(e.pointerId);
+    });
+
+    // Hue bar interaction
+    function handleHueMove(e) {
+      const rect = hueBar.getBoundingClientRect();
+      const x = Math.max(0, Math.min(e.clientX - rect.left, rect.width));
+      ps.h = (x / rect.width) * 360;
+      updateUI();
+    }
+
+    hueBar.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      ps.draggingHue = true;
+      hueBar.setPointerCapture(e.pointerId);
+      handleHueMove(e);
+    });
+
+    hueBar.addEventListener("pointermove", (e) => {
+      if (!ps.draggingHue) return;
+      handleHueMove(e);
+    });
+
+    hueBar.addEventListener("pointerup", (e) => {
+      ps.draggingHue = false;
+      hueBar.releasePointerCapture(e.pointerId);
+    });
+
+    // Hex input
+    hexInput.addEventListener("input", () => {
+      const normalized = normalizeHexColor(hexInput.value);
+      if (!normalized) return;
+      const [nh, ns, nv] = hexToHsv(normalized);
+      ps.h = nh; ps.s = ns; ps.v = nv;
+      // Update UI without re-dispatching hex (avoid loop)
+      const pureHue = hsvToHex(ps.h, 1, 1);
+      satArea.style.background = pureHue;
+      satThumb.style.left = `${ps.s * 100}%`;
+      satThumb.style.top = `${(1 - ps.v) * 100}%`;
+      hueThumb.style.left = `${(ps.h / 360) * 100}%`;
+      ctx.colorInput.value = normalized.toLowerCase();
+      ctx.hexInput.value = normalized;
+      ctx.swatch.style.background = normalized;
+      ctx.colorInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    hexInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === "Escape") {
+        e.preventDefault();
+        closePopover();
+      }
+      // Stop propagation so spacebar doesn't toggle video playback
+      e.stopPropagation();
+    });
+
+    // Prevent typing in hex input from bubbling to global handlers
+    hexInput.addEventListener("keyup", (e) => e.stopPropagation());
+
+    // Render saved swatches
+    function renderSwatches() {
+      swatchesRow.innerHTML = "";
+      const saved = loadSwatches();
+      saved.forEach((color, idx) => {
+        const sw = document.createElement("button");
+        sw.type = "button";
+        sw.className = "cp-saved-swatch";
+        sw.style.background = color;
+        sw.title = color;
+        sw.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const [ch, cs, cv] = hexToHsv(color);
+          ps.h = ch; ps.s = cs; ps.v = cv;
+          updateUI();
+        });
+        sw.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const updated = loadSwatches().filter((_, i) => i !== idx);
+          saveSwatches(updated);
+          renderSwatches();
+        });
+        swatchesRow.appendChild(sw);
+      });
+      swatchesRow.appendChild(addBtn);
+    }
+
+    addBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const hex = hsvToHex(ps.h, ps.s, ps.v);
+      const saved = loadSwatches();
+      // Don't duplicate
+      if (!saved.includes(hex)) {
+        saved.push(hex);
+        saveSwatches(saved);
+      }
+      renderSwatches();
+    });
+
+    renderSwatches();
+    updateUI();
+
+    return pop;
+  }
+
+  // Initialize a single color field
+  function initColorField(colorField) {
+    const colorInput = colorField.querySelector('input[type="color"]');
+    const hexInput = colorField.querySelector(".color-hex-input");
+    if (!colorInput || !hexInput) return;
+
+    // Hide the native color input and prevent label clicks from opening it
+    colorInput.classList.add("cp-hidden");
+    colorInput.addEventListener("click", (e) => e.preventDefault());
+    colorInput.addEventListener("focus", () => colorInput.blur());
+
+    // Create the swatch button
+    const swatch = document.createElement("div");
+    swatch.className = "cp-swatch";
+    swatch.tabIndex = 0;
+    swatch.style.background = colorInput.value || "#ffffff";
+    swatch.setAttribute("role", "button");
+    swatch.setAttribute("aria-label", "Pick color");
+
+    // Insert the swatch where the color input was visually
+    colorField.insertBefore(swatch, colorInput);
+
+    // Keep swatch color in sync when color input changes externally
+    const observer = new MutationObserver(() => {
+      swatch.style.background = colorInput.value;
+    });
+    observer.observe(colorInput, { attributes: true, attributeFilter: ["value"] });
+
+    // Also listen for input events (e.g., from populateStyleForm)
+    colorInput.addEventListener("input", () => {
+      swatch.style.background = colorInput.value;
+    });
+
+    // Open popover on swatch click
+    swatch.addEventListener("click", (e) => {
+      e.stopPropagation();
+
+      // If clicking the same swatch that's already open, toggle off
+      if (activeContext && activeContext.swatch === swatch) {
+        closePopover();
+        return;
+      }
+
+      closePopover();
+
+      const ctx = { colorInput, hexInput, swatch };
+      activeContext = ctx;
+      const pop = createPopover(ctx);
+      document.body.appendChild(pop);
+      activePopover = pop;
+      positionPopover(pop, swatch);
+    });
+
+    // Keyboard support
+    swatch.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        swatch.click();
+      }
+    });
+  }
+
+  // Global click-outside handler
+  function handleGlobalClick(e) {
+    if (!activePopover) return;
+    if (activePopover.contains(e.target)) return;
+    if (activeContext && activeContext.swatch.contains(e.target)) return;
+    closePopover();
+  }
+
+  // Initialize all color fields
+  function init() {
+    const styleForm = document.querySelector("#styleForm");
+    if (!styleForm) return;
+
+    const fields = styleForm.querySelectorAll(".color-field");
+    fields.forEach((field) => initColorField(field));
+
+    document.addEventListener("pointerdown", handleGlobalClick);
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && activePopover) {
+        closePopover();
+      }
+    });
+  }
+
+  return { init, closePopover };
+})();
+
 async function boot() {
-  refs.fileImportForm.addEventListener("submit", importFromFile);
-  refs.videoFileInput.addEventListener("change", syncVideoFileSelection);
+  refs.importButton.addEventListener("click", () => refs.videoFileInput.click());
+  refs.videoFileInput.addEventListener("change", handleFileSelected);
   refs.saveStyleButton.addEventListener("click", saveStyle);
   refs.loadFontsButton.addEventListener("click", loadSystemFonts);
-  refs.exportCaptionsButton.addEventListener("click", exportCaptions);
+  refs.exportTextButton.addEventListener("click", exportText);
   refs.burnVideoButton.addEventListener("click", burnVideo);
   refs.timelinePrevButton.addEventListener("click", () => shiftTimelineWindow(-1));
   refs.timelineFocusButton.addEventListener("click", focusTimelineOnCurrent);
@@ -2211,9 +2836,22 @@ async function boot() {
   refs.videoPlayer.addEventListener("pause", () => {
     schedulePreviewFrame(styleFromForm(), 50);
   });
-  refs.styleForm.elements.position.addEventListener("change", () => {
-    const position = refs.styleForm.elements.position.value;
+  refs.positionTrigger.addEventListener("click", () => {
+    refs.positionMenu.hidden = !refs.positionMenu.hidden;
+  });
+  refs.positionMenu.addEventListener("click", (e) => {
+    const option = e.target.closest("[data-position]");
+    if (!option) return;
+    const position = option.dataset.position;
+    refs.positionInput.value = position;
+    refs.positionTrigger.textContent = option.textContent;
+    refs.positionMenu.hidden = true;
     applyStylePatch({ position, anchor_y_pct: positionToAnchorY(position) });
+  });
+  document.addEventListener("click", (e) => {
+    if (!refs.positionTrigger.contains(e.target) && !refs.positionMenu.contains(e.target)) {
+      refs.positionMenu.hidden = true;
+    }
   });
   refs.fontFamilyTrigger.addEventListener("click", () => {
     toggleFontPicker();
@@ -2226,9 +2864,10 @@ async function boot() {
   });
   refs.styleForm.addEventListener("input", () => {
     const style = styleFromForm();
-    refs.styleForm.elements.position.value = anchorYToPosition(Number(style.anchor_y_pct));
+    syncPositionPicker(anchorYToPosition(Number(style.anchor_y_pct)));
     syncFontFamilySelect(style.font_family);
     syncAllHexInputs();
+    syncAllColorSwatches();
     applyPreviewStyle(style);
     renderCaptionOverlay();
     schedulePreviewLayoutRefresh(style);
@@ -2260,7 +2899,6 @@ async function boot() {
       syncHexInputFromColorInput(colorInput, hexInput);
     });
   });
-  syncVideoFileSelection();
   syncAllHexInputs();
   bindFontPickerOptions();
   bindVideoExportPresetOptions();
@@ -2316,14 +2954,50 @@ async function boot() {
 
   await refreshProjects();
   const debugProjectId = debugParams.get("project_id");
-  const initialProject =
-    (debugProjectId && state.projects.find((project) => project.id === debugProjectId)) ||
-    state.projects[0];
-  if (initialProject) {
-    await loadProject(initialProject.id);
-    applyDebugSeek();
+  if (debugProjectId) {
+    const debugProject = state.projects.find((p) => p.id === debugProjectId);
+    if (debugProject) {
+      await loadProject(debugProject.id);
+      applyDebugSeek();
+      return;
+    }
   }
+  renderDashboardState();
 }
+
+// Wrap number inputs in custom stepper UI
+document.querySelectorAll('#styleForm input[type="number"]').forEach((input) => {
+  const wrapper = document.createElement("div");
+  wrapper.className = "number-stepper";
+  input.parentNode.insertBefore(wrapper, input);
+
+  const minusBtn = document.createElement("button");
+  minusBtn.type = "button";
+  minusBtn.className = "number-stepper-btn";
+  minusBtn.textContent = "\u2212";
+
+  const plusBtn = document.createElement("button");
+  plusBtn.type = "button";
+  plusBtn.className = "number-stepper-btn";
+  plusBtn.textContent = "+";
+
+  wrapper.appendChild(minusBtn);
+  wrapper.appendChild(input);
+  wrapper.appendChild(plusBtn);
+
+  const step = parseFloat(input.step) || 1;
+  minusBtn.addEventListener("click", () => {
+    input.stepDown();
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  plusBtn.addEventListener("click", () => {
+    input.stepUp();
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+});
+
+// Initialize custom color pickers before boot
+ColorPicker.init();
 
 boot().catch((error) => {
   setStatus("Startup failed");

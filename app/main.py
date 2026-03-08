@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import base64
+import json
 import logging
 import shutil
 from pathlib import Path
@@ -8,8 +10,9 @@ import tkinter as tk
 from tkinter import filedialog
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.base import BaseHTTPMiddleware
 from pydantic import BaseModel
 
 from app.alignment import update_segment_text
@@ -40,6 +43,17 @@ from app.transcription import TranscriptionService
 logging.basicConfig(level=logging.INFO)
 
 app = FastAPI(title="Descript Clone Prototype")
+
+
+class NoCacheStaticMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static"):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        return response
+
+
+app.add_middleware(NoCacheStaticMiddleware)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 store = ProjectStore(PROJECTS_DIR)
@@ -178,6 +192,157 @@ async def import_file(video: UploadFile = File(...)) -> dict:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
+@app.post("/api/projects/import-file-stream")
+async def import_file_stream(video: UploadFile = File(...)) -> StreamingResponse:
+    """Upload a video and transcribe it, streaming progress via SSE."""
+    suffix = Path(video.filename or "upload.mp4").suffix or ".mp4"
+    filename = video.filename or f"upload{suffix}"
+    temp_id = make_id("upload")
+    temp_dir = PROJECTS_DIR / temp_id
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    temp_path = temp_dir / f"uploaded{suffix}"
+
+    with temp_path.open("wb") as handle:
+        while chunk := await video.read(1024 * 1024):
+            handle.write(chunk)
+
+    def sse(data: dict) -> str:
+        return f"data: {json.dumps(data)}\n\n"
+
+    async def event_stream():
+        try:
+            yield sse({"phase": "uploading", "progress": 100})
+
+            project_id = make_id("proj")
+            project_dir = store.ensure_layout(project_id)
+            source_relative = Path("source") / temp_path.name
+            copied_video = project_dir / source_relative
+            shutil.copy2(temp_path, copied_video)
+
+            yield sse({"phase": "extracting_audio", "progress": 0})
+            audio_relative = Path("derived") / f"{temp_path.stem}.wav"
+            audio_path = project_dir / audio_relative
+
+            loop = asyncio.get_event_loop()
+            await loop.run_in_executor(
+                None, transcriber.extract_audio, copied_video, audio_path,
+            )
+
+            yield sse({"phase": "probing", "progress": 0})
+            duration, video_width, video_height = await loop.run_in_executor(
+                None, transcriber.probe_media_info, copied_video,
+            )
+
+            yield sse({"phase": "transcribing", "progress": 0})
+
+            queue: asyncio.Queue = asyncio.Queue()
+
+            def _transcribe_worker():
+                model = transcriber._get_model()
+                segments_generator, info = model.transcribe(
+                    str(audio_path),
+                    beam_size=5, best_of=5,
+                    word_timestamps=True, vad_filter=True,
+                    condition_on_previous_text=True,
+                )
+                for seg_idx, segment in enumerate(segments_generator):
+                    queue.put_nowait(("segment", seg_idx, segment))
+                queue.put_nowait(("info", info))
+
+            thread = loop.run_in_executor(None, _transcribe_worker)
+
+            from app.transcription import clean_text
+            from app.models import TranscriptSegment, Word
+
+            segments: list[TranscriptSegment] = []
+            language = "unknown"
+
+            while True:
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    if thread.done():
+                        break
+                    continue
+
+                if item[0] == "info":
+                    language = item[1].language
+                    break
+
+                _, seg_idx, segment = item
+                words: list[Word] = []
+                for wi, w in enumerate(segment.words or []):
+                    token = clean_text(w.word)
+                    if not token:
+                        continue
+                    words.append(Word(
+                        id=f"seg_{seg_idx:04d}_w{wi:04d}",
+                        text=token,
+                        start=round(w.start, 3),
+                        end=round(w.end, 3),
+                        confidence=w.probability,
+                    ))
+
+                text = clean_text(segment.text)
+                if not words and text:
+                    tokens = text.split()
+                    seg_dur = max(segment.end - segment.start, 0.12 * len(tokens))
+                    slice_dur = seg_dur / max(len(tokens), 1)
+                    for wi, token in enumerate(tokens):
+                        s = segment.start + slice_dur * wi
+                        e = segment.start + slice_dur * (wi + 1)
+                        words.append(Word(
+                            id=f"seg_{seg_idx:04d}_w{wi:04d}",
+                            text=token, start=round(s, 3), end=round(e, 3),
+                        ))
+                if not text and words:
+                    text = " ".join(w.text for w in words)
+                if not text:
+                    continue
+
+                segments.append(TranscriptSegment(
+                    id=f"seg_{seg_idx:04d}",
+                    start=round(words[0].start if words else segment.start, 3),
+                    end=round(words[-1].end if words else segment.end, 3),
+                    text=text, words=words,
+                ))
+
+                pct = min(99, int((segment.end / max(duration, 0.1)) * 100))
+                yield sse({"phase": "transcribing", "progress": pct, "segments": len(segments)})
+
+            await thread
+
+            project = TranscriptProject(
+                id=project_id,
+                title=Path(filename).stem,
+                source_video_name=temp_path.name,
+                source_video_path=source_relative.as_posix(),
+                extracted_audio_path=audio_relative.as_posix(),
+                language=language,
+                duration=round(duration, 3),
+                video_width=video_width,
+                video_height=video_height,
+                segments=segments,
+            )
+            project.caption_chunks = build_caption_chunks(
+                project.segments, project.caption_style,
+            )
+            store.save(project)
+
+            yield sse({
+                "phase": "complete",
+                "progress": 100,
+                "project_id": project.id,
+            })
+        except Exception as exc:
+            logging.exception("Streaming import failed")
+            yield sse({"phase": "error", "detail": str(exc)})
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
 @app.get("/api/projects/{project_id}")
 def get_project(project_id: str) -> dict:
     try:
@@ -269,6 +434,23 @@ def create_caption_exports(project_id: str) -> CaptionExportResponse:
     return CaptionExportResponse(
         ass_url=f"/api/projects/{project.id}/exports/{ass_path.name}",
         srt_url=f"/api/projects/{project.id}/exports/{srt_path.name}",
+    )
+
+
+@app.get("/api/projects/{project_id}/exports/text")
+def export_transcript_text(project_id: str) -> PlainTextResponse:
+    """Export the full transcript as a plain-text paragraph."""
+    project = store.load(project_id)
+    words = []
+    for segment in project.segments:
+        # Use the segment's edited text (may contain line breaks from editing)
+        text = segment.text.replace("\n", " ").strip()
+        if text:
+            words.append(text)
+    paragraph = " ".join(words)
+    return PlainTextResponse(
+        paragraph,
+        headers={"Content-Disposition": f'attachment; filename="{project.title or "transcript"}.txt"'},
     )
 
 

@@ -379,8 +379,17 @@ def build_caption_chunks(
                 chunks.extend(build_auto_chunks(auto_words, style, len(chunks)))
                 auto_words = []
             for group in manual_groups:
-                if group:
-                    chunks.append(finalize_chunk(group, style, len(chunks)))
+                if not group:
+                    continue
+                # Split manual groups that exceed max_words_per_caption
+                # so they don't produce oversized chunks.
+                remaining = list(group)
+                while len(remaining) > style.max_words_per_caption:
+                    sub = remaining[: style.max_words_per_caption]
+                    chunks.append(finalize_chunk(sub, style, len(chunks)))
+                    remaining = remaining[style.max_words_per_caption :]
+                if remaining:
+                    chunks.append(finalize_chunk(remaining, style, len(chunks)))
             continue
 
         auto_words.extend(filtered_words)
@@ -612,6 +621,7 @@ def layout_positioned_words(
     anchor_x: int,
     anchor_y: int,
     metrics_override: dict[str, int] | None = None,
+    max_width: int | None = None,
 ) -> tuple[list[PositionedCaptionWord], dict[str, int]]:
     font = load_measurement_font(style)
     metrics = metrics_override if metrics_override is not None else active_word_metrics(style)
@@ -662,6 +672,31 @@ def layout_positioned_words(
 
         current_top += line_height + metrics["line_gap"]
 
+    # Post-layout: if any line exceeds max_width, uniformly scale all
+    # x-positions and widths toward anchor_x so the widest line fits.
+    if max_width and max_width > 0 and positioned_words:
+        min_left = min(w.left for w in positioned_words)
+        max_right = max(w.left + w.width for w in positioned_words)
+        actual_width = max_right - min_left
+        if actual_width > max_width:
+            scale = max_width / actual_width
+            scaled = []
+            for w in positioned_words:
+                # Scale offset from anchor_x
+                new_left = anchor_x + (w.left - anchor_x) * scale
+                new_width = w.width * scale
+                scaled.append(PositionedCaptionWord(
+                    index=w.index,
+                    token=w.token,
+                    left=new_left,
+                    top=w.top,
+                    width=new_width,
+                    height=w.height,
+                    center_x=new_left + new_width / 2,
+                    center_y=w.center_y,
+                ))
+            positioned_words = scaled
+
     return positioned_words, metrics
 
 
@@ -672,9 +707,12 @@ def build_chunk_layout_map(
     video_height: int,
 ) -> dict[str, dict]:
     anchor_x, anchor_y = caption_anchor(style, video_width, video_height)
+    box_max_width = round(video_width * style.box_width_pct / 100)
     layouts: dict[str, dict] = {}
     for chunk in chunks:
-        positioned_words, metrics = layout_positioned_words(chunk, style, anchor_x, anchor_y)
+        positioned_words, metrics = layout_positioned_words(
+            chunk, style, anchor_x, anchor_y, max_width=box_max_width,
+        )
         words_payload = [
             {
                 "index": word.index,
@@ -726,9 +764,12 @@ def render_ass_chunk_events(
     style: CaptionStyle,
     anchor_x: int,
     anchor_y: int,
+    max_width: int | None = None,
 ) -> list[str]:
     shadow_x, shadow_y, shadow_blur, _, _ = resolved_shadow(style)
-    positioned_words, metrics = layout_positioned_words(chunk, style, anchor_x, anchor_y)
+    positioned_words, metrics = layout_positioned_words(
+        chunk, style, anchor_x, anchor_y, max_width=max_width,
+    )
 
     active_word = next((word for word in positioned_words if word.index == active_word_index), None)
     events: list[str] = []
@@ -837,6 +878,7 @@ def build_ass_content(
     future_shadow_color = ass_color(shadow_color, round(shadow_opacity * (style.future_opacity / 100)))
     alignment = 5
     anchor_x, anchor_y = caption_anchor(style, video_width, video_height)
+    box_max_width = round(video_width * style.box_width_pct / 100)
 
     header = [
         "[Script Info]",
@@ -871,7 +913,7 @@ def build_ass_content(
     for chunk in chunks:
         for active_word_index, word in enumerate(chunk.words):
             _ = word
-            events.extend(render_ass_chunk_events(chunk, active_word_index, style, anchor_x, anchor_y))
+            events.extend(render_ass_chunk_events(chunk, active_word_index, style, anchor_x, anchor_y, max_width=box_max_width))
 
     return "\n".join(header + events) + "\n"
 
@@ -943,8 +985,10 @@ def render_caption_frame_pil(
     outline_gap = max(int(style.outline_size), 0)
     metrics = {**metrics, "word_gap": metrics["word_gap"] + outline_gap}
     anchor_x, anchor_y = caption_anchor(style, video_width, video_height)
+    box_max_width = round(video_width * style.box_width_pct / 100)
     positioned_words, _ = layout_positioned_words(
         active_chunk, style, anchor_x, anchor_y, metrics_override=metrics,
+        max_width=box_max_width,
     )
 
     text_color = _hex_to_rgba(style.text_color)
@@ -1034,19 +1078,19 @@ _preview_cache_max = 64
 def _preview_cache_key(
     chunks: list[CaptionChunk], style: CaptionStyle, time: float,
 ) -> tuple:
-    """Return (chunk_id, active_word_index, style_json) for cache lookup."""
+    """Return (chunk_id, chunk_text, active_word_index, style_json) for cache lookup."""
     active_chunk = None
     for chunk in chunks:
         if chunk.start <= time < chunk.end:
             active_chunk = chunk
             break
     if active_chunk is None:
-        return ("__none__", 0, style.model_dump_json())
+        return ("__none__", "", 0, style.model_dump_json())
     active_word_index = 0
     for i, word in enumerate(active_chunk.words):
         if word.start <= time:
             active_word_index = i
-    return (active_chunk.id, active_word_index, style.model_dump_json())
+    return (active_chunk.id, active_chunk.text, active_word_index, style.model_dump_json())
 
 
 def render_preview_frame(

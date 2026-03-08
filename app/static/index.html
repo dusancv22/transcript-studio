@@ -17,18 +17,19 @@
 
         <section class="panel">
           <h2>Import Video</h2>
-          <form id="fileImportForm" class="stacked-form">
-            <label class="upload-picker" for="videoFileInput">
-              <span class="upload-picker-label">Select local file</span>
-              <input id="videoFileInput" name="video" type="file" accept="video/*,audio/*" required />
-              <span class="upload-picker-body">
-                <strong>Choose video or audio</strong>
-                <span id="videoFileName" class="upload-picker-name">No file selected yet</span>
-              </span>
-              <span class="upload-picker-action">Browse Files</span>
-            </label>
-            <button type="submit" class="secondary">Upload And Import</button>
-          </form>
+          <input id="videoFileInput" type="file" accept="video/*,audio/*" hidden />
+          <button id="importButton" type="button" class="secondary import-button">
+            <span id="importButtonLabel">Upload and Import</span>
+          </button>
+          <div id="importProgress" class="import-progress" hidden>
+            <div class="import-progress-head">
+              <strong id="importProgressLabel">Preparing...</strong>
+              <span id="importProgressPct" class="muted"></span>
+            </div>
+            <div class="import-progress-bar">
+              <span id="importProgressFill" class="import-progress-fill"></span>
+            </div>
+          </div>
         </section>
 
         <section class="panel">
@@ -47,34 +48,26 @@
             <h2 id="projectTitle">No project loaded</h2>
             <p id="projectMeta" class="muted">Import a video to generate a transcript with word timings.</p>
           </div>
-          <div id="statusPill" class="status-pill">Idle</div>
+          <div class="workspace-header-right" hidden>
+            <div id="heroMetrics" class="hero-metrics">
+              <article class="metric-card">
+                <span class="metric-label">Duration</span>
+                <strong>00:00.0</strong>
+              </article>
+              <article class="metric-card">
+                <span class="metric-label">Segments</span>
+                <strong>0</strong>
+              </article>
+              <article class="metric-card">
+                <span class="metric-label">Caption cues</span>
+                <strong>0</strong>
+              </article>
+            </div>
+          </div>
         </header>
 
-        <section class="hero-strip panel">
-          <div class="hero-copy">
-            <p class="eyebrow">Workflow</p>
-            <h2>Transcribe, correct, style, export.</h2>
-            <p class="muted">
-              This interface keeps the transcript, caption overlay, and export files driven by the same word timing data.
-            </p>
-          </div>
-          <div id="heroMetrics" class="hero-metrics">
-            <article class="metric-card">
-              <span class="metric-label">Duration</span>
-              <strong>00:00.0</strong>
-            </article>
-            <article class="metric-card">
-              <span class="metric-label">Segments</span>
-              <strong>0</strong>
-            </article>
-            <article class="metric-card">
-              <span class="metric-label">Caption cues</span>
-              <strong>0</strong>
-            </article>
-          </div>
-        </section>
-
-        <section class="workspace-grid">
+        <section id="workspaceGrid" class="workspace-grid" hidden>
+          <!-- Column 1: Transcript -->
           <section class="panel transcript-panel">
             <div class="panel-heading">
               <h2>Transcript</h2>
@@ -92,6 +85,7 @@
             </div>
           </section>
 
+          <!-- Column 2: Preview + Timeline -->
           <section class="panel preview-panel">
             <div class="panel-heading">
               <h2>Preview</h2>
@@ -122,204 +116,209 @@
               </div>
               <div id="captionTimeline" class="caption-timeline"></div>
             </div>
+          </section>
 
-            <div class="panel-heading tight">
-              <h2>Caption Style</h2>
+          <!-- Column 3: Caption Style + Exports -->
+          <section class="panel settings-panel">
+            <div class="panel-heading">
+              <div>
+                <h2>Caption Style</h2>
+                <p class="muted">Adjust fonts, colors, outlines, shadows and layout.</p>
+              </div>
               <button id="saveStyleButton" class="ghost">Save Style</button>
             </div>
 
-            <div class="preset-row">
-              <button type="button" class="preset-chip" data-preset="descript-pop">Descript Pop</button>
-              <button type="button" class="preset-chip" data-preset="clean-lower-third">Clean Lower Third</button>
-              <button type="button" class="preset-chip" data-preset="bold-poster">Bold Poster</button>
-            </div>
-
-            <form id="styleForm" class="style-grid">
-              <label>
-                <span>Font family</span>
-                <div class="font-family-stack">
-                  <div class="inline-field">
-                    <div id="fontFamilyPicker" class="font-picker">
-                      <button id="fontFamilyTrigger" type="button" class="font-picker-trigger ghost">Trebuchet MS</button>
-                      <div id="fontFamilyMenu" class="font-picker-menu" hidden>
-                        <button type="button" class="font-picker-option" data-font-family="Trebuchet MS">Trebuchet MS</button>
-                        <button type="button" class="font-picker-option" data-font-family="Segoe UI">Segoe UI</button>
-                        <button type="button" class="font-picker-option" data-font-family="Arial">Arial</button>
-                        <button type="button" class="font-picker-option" data-font-family="Arial Black">Arial Black</button>
-                        <button type="button" class="font-picker-option" data-font-family="Tahoma">Tahoma</button>
-                        <button type="button" class="font-picker-option" data-font-family="Verdana">Verdana</button>
-                        <button type="button" class="font-picker-option" data-font-family="Georgia">Georgia</button>
-                        <button type="button" class="font-picker-option" data-font-family="Times New Roman">Times New Roman</button>
-                        <button type="button" class="font-picker-option" data-font-family="Impact">Impact</button>
+            <form id="styleForm" class="style-form">
+              <!-- Font group -->
+              <fieldset class="style-group">
+                <legend>Font</legend>
+                <label>
+                  <div class="font-family-stack">
+                    <div class="inline-field">
+                      <div id="fontFamilyPicker" class="font-picker">
+                        <button id="fontFamilyTrigger" type="button" class="font-picker-trigger ghost">Trebuchet MS</button>
+                        <div id="fontFamilyMenu" class="font-picker-menu" hidden>
+                          <button type="button" class="font-picker-option" data-font-family="Trebuchet MS">Trebuchet MS</button>
+                          <button type="button" class="font-picker-option" data-font-family="Segoe UI">Segoe UI</button>
+                          <button type="button" class="font-picker-option" data-font-family="Arial">Arial</button>
+                          <button type="button" class="font-picker-option" data-font-family="Arial Black">Arial Black</button>
+                          <button type="button" class="font-picker-option" data-font-family="Tahoma">Tahoma</button>
+                          <button type="button" class="font-picker-option" data-font-family="Verdana">Verdana</button>
+                          <button type="button" class="font-picker-option" data-font-family="Georgia">Georgia</button>
+                          <button type="button" class="font-picker-option" data-font-family="Times New Roman">Times New Roman</button>
+                          <button type="button" class="font-picker-option" data-font-family="Impact">Impact</button>
+                        </div>
+                      </div>
+                      <button id="loadFontsButton" type="button" class="ghost inline-action">Load Fonts</button>
+                    </div>
+                    <div class="font-variant-row">
+                      <div id="fontVariantPicker" class="font-picker">
+                        <button id="fontVariantTrigger" type="button" class="font-picker-trigger ghost">Regular</button>
+                        <div id="fontVariantMenu" class="font-picker-menu" hidden></div>
                       </div>
                     </div>
-                    <button id="loadFontsButton" type="button" class="ghost inline-action">Load Fonts</button>
+                    <input id="fontFamilyInput" name="font_family" type="hidden" value="Trebuchet MS" />
+                    <input id="fontVariantInput" name="font_variant" type="hidden" value="" />
                   </div>
-                  <div class="font-variant-row">
-                    <div id="fontVariantPicker" class="font-picker">
-                      <button id="fontVariantTrigger" type="button" class="font-picker-trigger ghost">Regular</button>
-                      <div id="fontVariantMenu" class="font-picker-menu" hidden></div>
+                </label>
+                <div class="style-row-2">
+                  <label>
+                    <span>Size</span>
+                    <input name="font_size" type="number" min="24" max="120" value="56" />
+                  </label>
+                  <label>
+                    <span>Position</span>
+                    <input id="positionInput" name="position" type="hidden" value="bottom" />
+                    <div id="positionPicker" class="font-picker">
+                      <button id="positionTrigger" type="button" class="font-picker-trigger ghost">Bottom</button>
+                      <div id="positionMenu" class="font-picker-menu" hidden>
+                        <button type="button" class="font-picker-option" data-position="top">Top</button>
+                        <button type="button" class="font-picker-option" data-position="middle">Middle</button>
+                        <button type="button" class="font-picker-option" data-position="bottom">Bottom</button>
+                      </div>
                     </div>
-                  </div>
-                  <input id="fontFamilyInput" name="font_family" type="hidden" value="Trebuchet MS" />
-                  <input id="fontVariantInput" name="font_variant" type="hidden" value="" />
+                  </label>
                 </div>
-              </label>
-              <label>
-                <span>Font size</span>
-                <input name="font_size" type="number" min="24" max="120" value="56" />
-              </label>
-              <label>
-                <span>Text color</span>
-                <div class="color-field">
-                  <input id="textColorInput" name="text_color" type="color" value="#ffffff" />
-                  <input
-                    type="text"
-                    class="color-hex-input"
-                    data-color-target="textColorInput"
-                    value="#FFFFFF"
-                    placeholder="#FFFFFF"
-                    spellcheck="false"
-                    autocomplete="off"
-                  />
+                <div class="style-row-3">
+                  <label class="check-field">
+                    <input name="bold" type="checkbox" checked />
+                    <span>Bold</span>
+                  </label>
+                  <label class="check-field">
+                    <input name="italic" type="checkbox" />
+                    <span>Italic</span>
+                  </label>
+                  <label class="check-field">
+                    <input name="uppercase" type="checkbox" />
+                    <span>Uppercase</span>
+                  </label>
                 </div>
-              </label>
-              <label>
-                <span>Active word</span>
-                <div class="color-field">
-                  <input id="activeColorInput" name="active_color" type="color" value="#ff4f9a" />
-                  <input
-                    type="text"
-                    class="color-hex-input"
-                    data-color-target="activeColorInput"
-                    value="#FF4F9A"
-                    placeholder="#FF4F9A"
-                    spellcheck="false"
-                    autocomplete="off"
-                  />
+              </fieldset>
+
+              <!-- Colors group -->
+              <fieldset class="style-group">
+                <legend>Colors</legend>
+                <div class="style-row-3">
+                  <label>
+                    <span>Text</span>
+                    <div class="color-field">
+                      <input id="textColorInput" name="text_color" type="color" value="#ffffff" />
+                      <input type="text" class="color-hex-input" data-color-target="textColorInput" value="#FFFFFF" placeholder="#FFFFFF" spellcheck="false" autocomplete="off" />
+                    </div>
+                  </label>
+                  <label>
+                    <span>Active</span>
+                    <div class="color-field">
+                      <input id="activeColorInput" name="active_color" type="color" value="#ff4f9a" />
+                      <input type="text" class="color-hex-input" data-color-target="activeColorInput" value="#FF4F9A" placeholder="#FF4F9A" spellcheck="false" autocomplete="off" />
+                    </div>
+                  </label>
+                  <label>
+                    <span>Future</span>
+                    <div class="color-field">
+                      <input id="futureColorInput" name="future_color" type="color" value="#fdecf5" />
+                      <input type="text" class="color-hex-input" data-color-target="futureColorInput" value="#FDECF5" placeholder="#FDECF5" spellcheck="false" autocomplete="off" />
+                    </div>
+                  </label>
                 </div>
-              </label>
-              <label>
-                <span>Future words</span>
-                <div class="color-field">
-                  <input id="futureColorInput" name="future_color" type="color" value="#fdecf5" />
-                  <input
-                    type="text"
-                    class="color-hex-input"
-                    data-color-target="futureColorInput"
-                    value="#FDECF5"
-                    placeholder="#FDECF5"
-                    spellcheck="false"
-                    autocomplete="off"
-                  />
+                <label>
+                  <span>Future opacity <strong id="futureOpacityValue">100%</strong></span>
+                  <input name="future_opacity" type="range" min="0" max="100" step="1" value="100" />
+                </label>
+              </fieldset>
+
+              <!-- Outline group -->
+              <fieldset class="style-group">
+                <legend>Outline</legend>
+                <div class="style-row-2">
+                  <label>
+                    <span>Color</span>
+                    <div class="color-field">
+                      <input id="outlineColorInput" name="outline_color" type="color" value="#1b1020" />
+                      <input type="text" class="color-hex-input" data-color-target="outlineColorInput" value="#1B1020" placeholder="#1B1020" spellcheck="false" autocomplete="off" />
+                    </div>
+                  </label>
+                  <label>
+                    <span>Size</span>
+                    <input name="outline_size" type="number" min="0" max="12" value="3" />
+                  </label>
                 </div>
-              </label>
-              <label>
-                <span>Future word opacity <strong id="futureOpacityValue">100%</strong></span>
-                <input name="future_opacity" type="range" min="0" max="100" step="1" value="100" />
-              </label>
-              <label>
-                <span>Outline</span>
-                <div class="color-field">
-                  <input id="outlineColorInput" name="outline_color" type="color" value="#1b1020" />
-                  <input
-                    type="text"
-                    class="color-hex-input"
-                    data-color-target="outlineColorInput"
-                    value="#1B1020"
-                    placeholder="#1B1020"
-                    spellcheck="false"
-                    autocomplete="off"
-                  />
+              </fieldset>
+
+              <!-- Shadow group -->
+              <fieldset class="style-group">
+                <legend>Shadow</legend>
+                <div class="style-row-3">
+                  <label>
+                    <span>X</span>
+                    <input name="shadow_x" type="number" min="0" max="40" value="0" />
+                  </label>
+                  <label>
+                    <span>Y</span>
+                    <input name="shadow_y" type="number" min="0" max="40" value="0" />
+                  </label>
+                  <label>
+                    <span>Blur</span>
+                    <input name="shadow_blur" type="number" min="0" max="40" value="0" />
+                  </label>
                 </div>
-              </label>
-              <label>
-                <span>Outline size</span>
-                <input name="outline_size" type="number" min="0" max="12" value="3" />
-              </label>
-              <label>
-                <span>Shadow X</span>
-                <input name="shadow_x" type="number" min="0" max="40" value="0" />
-              </label>
-              <label>
-                <span>Shadow Y</span>
-                <input name="shadow_y" type="number" min="0" max="40" value="0" />
-              </label>
-              <label>
-                <span>Shadow blur</span>
-                <input name="shadow_blur" type="number" min="0" max="40" value="0" />
-              </label>
-              <label>
-                <span>Shadow color</span>
-                <div class="color-field">
-                  <input id="shadowColorInput" name="shadow_color" type="color" value="#000000" />
-                  <input
-                    type="text"
-                    class="color-hex-input"
-                    data-color-target="shadowColorInput"
-                    value="#000000"
-                    placeholder="#000000"
-                    spellcheck="false"
-                    autocomplete="off"
-                  />
+                <div class="style-row-2">
+                  <label>
+                    <span>Color</span>
+                    <div class="color-field">
+                      <input id="shadowColorInput" name="shadow_color" type="color" value="#000000" />
+                      <input type="text" class="color-hex-input" data-color-target="shadowColorInput" value="#000000" placeholder="#000000" spellcheck="false" autocomplete="off" />
+                    </div>
+                  </label>
+                  <label>
+                    <span>Opacity <strong id="shadowOpacityValue">42%</strong></span>
+                    <input name="shadow_opacity" type="range" min="0" max="100" step="1" value="42" />
+                  </label>
                 </div>
-              </label>
-              <label>
-                <span>Shadow opacity <strong id="shadowOpacityValue">42%</strong></span>
-                <input name="shadow_opacity" type="range" min="0" max="100" step="1" value="42" />
-              </label>
-              <label>
-                <span>Position</span>
-                <select name="position">
-                  <option value="top">Top</option>
-                  <option value="middle">Middle</option>
-                  <option value="bottom" selected>Bottom</option>
-                </select>
-              </label>
-              <label>
-                <span>Max words per caption</span>
-                <input name="max_words_per_caption" type="number" min="2" max="12" value="6" />
-              </label>
-              <label>
-                <span>Max chars per line</span>
-                <input name="max_chars_per_line" type="number" min="12" max="40" value="24" />
-              </label>
-              <label>
-                <span>Max caption duration</span>
-                <input name="max_duration" type="number" min="1" max="6" step="0.1" value="2.8" />
-              </label>
-              <label>
-                <span>Gap threshold</span>
-                <input name="gap_threshold" type="number" min="0.1" max="1" step="0.05" value="0.35" />
-              </label>
-              <label>
-                <span>Safe top/bottom inset</span>
-                <input name="padding_v" type="number" min="0" max="200" value="60" />
-              </label>
-              <label>
-                <span>Caption width (%)</span>
-                <input name="box_width_pct" type="number" min="30" max="96" step="1" value="78" />
-              </label>
-              <label>
-                <span>X position (%)</span>
-                <input name="anchor_x_pct" type="number" min="5" max="95" step="0.5" value="50" />
-              </label>
-              <label>
-                <span>Y position (%)</span>
-                <input name="anchor_y_pct" type="number" min="8" max="92" step="0.5" value="86" />
-              </label>
-              <label class="check-field">
-                <input name="bold" type="checkbox" checked />
-                <span>Bold</span>
-              </label>
-              <label class="check-field">
-                <input name="italic" type="checkbox" />
-                <span>Italic</span>
-              </label>
-              <label class="check-field">
-                <input name="uppercase" type="checkbox" />
-                <span>Uppercase</span>
-              </label>
+              </fieldset>
+
+              <!-- Layout group -->
+              <fieldset class="style-group">
+                <legend>Layout</legend>
+                <div class="style-row-2">
+                  <label>
+                    <span>Max words</span>
+                    <input name="max_words_per_caption" type="number" min="2" max="12" value="6" />
+                  </label>
+                  <label>
+                    <span>Max chars/line</span>
+                    <input name="max_chars_per_line" type="number" min="12" max="40" value="24" />
+                  </label>
+                </div>
+                <div class="style-row-2">
+                  <label>
+                    <span>Max duration</span>
+                    <input name="max_duration" type="number" min="1" max="6" step="0.1" value="2.8" />
+                  </label>
+                  <label>
+                    <span>Gap threshold</span>
+                    <input name="gap_threshold" type="number" min="0.1" max="1" step="0.05" value="0.35" />
+                  </label>
+                </div>
+                <div class="style-row-3">
+                  <label>
+                    <span>Width %</span>
+                    <input name="box_width_pct" type="number" min="30" max="96" step="1" value="78" />
+                  </label>
+                  <label>
+                    <span>X %</span>
+                    <input name="anchor_x_pct" type="number" min="5" max="95" step="0.5" value="50" />
+                  </label>
+                  <label>
+                    <span>Y %</span>
+                    <input name="anchor_y_pct" type="number" min="8" max="92" step="0.5" value="86" />
+                  </label>
+                </div>
+                <label>
+                  <span>Safe inset</span>
+                  <input name="padding_v" type="number" min="0" max="200" value="60" />
+                </label>
+              </fieldset>
             </form>
 
             <div class="panel-heading tight">
@@ -341,8 +340,8 @@
             </label>
             <p id="videoExportHint" class="muted export-hint">Export MP4 opens a save dialog so you can choose the folder and file name together.</p>
             <div class="export-actions">
-              <button id="exportCaptionsButton" class="secondary">Export ASS + SRT</button>
               <button id="burnVideoButton">Export MP4</button>
+              <button id="exportTextButton" class="secondary">Export Text</button>
             </div>
             <div id="exportProgress" class="export-progress" hidden>
               <div class="export-progress-head">
