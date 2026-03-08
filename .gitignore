@@ -5,3 +5,6 @@ __pycache__/
 data/projects/
 server.out.log
 server.err.log
+tests/*.png
+tests/*.ass
+.claude/
