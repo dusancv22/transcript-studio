@@ -160,10 +160,19 @@ def registered_font_names_for_family(font_family: str) -> list[str]:
 
 def resolve_font_assets(style: CaptionStyle) -> tuple[str, int, int, Path | None]:
     preferred_family = str(style.font_family or "").split(",")[0].strip().strip("'\"") or "Trebuchet MS"
+    variant = str(getattr(style, "font_variant", "") or "").strip()
     entries = font_registry_entries_for_family(preferred_family)
     if not entries:
         return preferred_family, -1 if style.bold else 0, -1 if style.italic else 0, None
 
+    # If explicit variant is set, look for exact match by full name
+    if variant and variant.lower() != "regular":
+        full_name = f"{preferred_family} {variant}".lower()
+        exact = next(((name, path) for name, path in entries if name.lower() == full_name), None)
+        if exact:
+            return exact[0], 0, 0, exact[1]
+
+    # Fall back to bold/italic suffix logic
     suffix = ""
     if style.bold and style.italic:
         suffix = " bold italic"
@@ -194,6 +203,15 @@ def resolve_ass_font(style: CaptionStyle) -> tuple[str, int, int]:
     Bold (-1) / Italic (-1) flags so libass selects the correct variant.
     """
     preferred_family = str(style.font_family or "").split(",")[0].strip().strip("'\"") or "Trebuchet MS"
+    variant = str(getattr(style, "font_variant", "") or "").strip().lower()
+
+    if variant and variant != "regular":
+        is_italic = "italic" in variant or "oblique" in variant
+        is_bold = any(w in variant for w in ("bold", "black", "heavy", "extrabold", "ultrabold", "semibold", "demibold"))
+        bold = -1 if is_bold else 0
+        italic = -1 if is_italic else 0
+        return preferred_family, bold, italic
+
     bold = -1 if style.bold else 0
     italic = -1 if style.italic else 0
     return preferred_family, bold, italic

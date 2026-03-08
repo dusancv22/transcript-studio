@@ -20,8 +20,10 @@ const state = {
     y: null,
   },
   previewFrameToken: 0,
+  previewFrameLastShown: 0,
   previewFrameDebounce: null,
   previewFrameActive: false,
+  systemFontMap: {},
 };
 
 const refs = {
@@ -53,6 +55,10 @@ const refs = {
   fontFamilyPicker: document.querySelector("#fontFamilyPicker"),
   fontFamilyTrigger: document.querySelector("#fontFamilyTrigger"),
   fontFamilyMenu: document.querySelector("#fontFamilyMenu"),
+  fontVariantInput: document.querySelector("#fontVariantInput"),
+  fontVariantPicker: document.querySelector("#fontVariantPicker"),
+  fontVariantTrigger: document.querySelector("#fontVariantTrigger"),
+  fontVariantMenu: document.querySelector("#fontVariantMenu"),
   loadFontsButton: document.querySelector("#loadFontsButton"),
   saveStyleButton: document.querySelector("#saveStyleButton"),
   exportCaptionsButton: document.querySelector("#exportCaptionsButton"),
@@ -75,6 +81,7 @@ const debugParams = new URLSearchParams(window.location.search);
 const stylePresets = {
   "descript-pop": {
     font_family: "Trebuchet MS",
+    font_variant: "",
     font_size: 58,
     text_color: "#ffffff",
     active_color: "#ff4f9a",
@@ -103,6 +110,7 @@ const stylePresets = {
   },
   "clean-lower-third": {
     font_family: "Segoe UI",
+    font_variant: "",
     font_size: 42,
     text_color: "#fff6ef",
     active_color: "#ffd166",
@@ -131,6 +139,7 @@ const stylePresets = {
   },
   "bold-poster": {
     font_family: "Arial Black",
+    font_variant: "",
     font_size: 64,
     text_color: "#ffffff",
     active_color: "#16db93",
@@ -349,11 +358,111 @@ function bindFontPickerOptions() {
       refs.fontFamilyInput.value = family;
       syncFontFamilySelect(family);
       toggleFontPicker(false);
+      const variantMap = state.systemFontMap[family];
+      const variantNames = variantMap ? Object.keys(variantMap) : [];
+      if (variantNames.length > 0) {
+        populateVariantOptions(variantNames);
+        const hasRegular = variantNames.includes("Regular");
+        refs.fontVariantInput.value = "";
+        syncFontVariantSelect(hasRegular ? "Regular" : variantNames[0]);
+      } else {
+        if (refs.fontVariantMenu) refs.fontVariantMenu.innerHTML = "";
+        refs.fontVariantInput.value = "";
+        syncFontVariantSelect("");
+      }
       const style = styleFromForm();
       applyPreviewStyle(style);
       renderCaptionOverlay();
+      schedulePreviewLayoutRefresh(style);
+      cancelPreviewFrameDebounce();
+      void requestPreviewFrame(style);
     });
   });
+}
+
+function populateVariantOptions(variants) {
+  if (!refs.fontVariantMenu) return;
+  refs.fontVariantMenu.innerHTML = "";
+
+  const sorted = [...variants].sort((a, b) => {
+    if (a === "Regular") return -1;
+    if (b === "Regular") return 1;
+    return a.localeCompare(b);
+  });
+
+  sorted.forEach((variant) => {
+    const option = document.createElement("button");
+    option.type = "button";
+    option.className = "font-picker-option";
+    option.dataset.fontVariant = variant;
+    option.textContent = variant;
+    refs.fontVariantMenu.append(option);
+  });
+
+  bindVariantPickerOptions();
+}
+
+function syncFontVariantSelect(value) {
+  if (!refs.fontVariantTrigger || !refs.fontVariantMenu) return;
+
+  const normalized = String(value || "").trim().toLowerCase();
+  const options = Array.from(refs.fontVariantMenu.querySelectorAll("[data-font-variant]"));
+  const match = options.find((option) => option.dataset.fontVariant.trim().toLowerCase() === normalized);
+  refs.fontVariantTrigger.textContent = match ? match.dataset.fontVariant : value || "Regular";
+  options.forEach((option) => {
+    option.classList.toggle("is-selected", option === match);
+  });
+}
+
+function toggleVariantPicker(forceOpen) {
+  if (!refs.fontVariantMenu) return;
+  const nextOpen = forceOpen ?? refs.fontVariantMenu.hidden;
+  refs.fontVariantMenu.hidden = !nextOpen;
+  if (nextOpen) {
+    const selectedOption = Array.from(refs.fontVariantMenu.querySelectorAll("[data-font-variant]"))
+      .find((o) => o.classList.contains("is-selected"));
+    selectedOption?.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function bindVariantPickerOptions() {
+  if (!refs.fontVariantMenu) return;
+
+  refs.fontVariantMenu.querySelectorAll("[data-font-variant]").forEach((option) => {
+    if (option.dataset.bound === "true") return;
+    option.dataset.bound = "true";
+    option.addEventListener("click", () => {
+      const variant = option.dataset.fontVariant;
+      refs.fontVariantInput.value = variant === "Regular" ? "" : variant;
+      syncFontVariantSelect(variant);
+      toggleVariantPicker(false);
+      const style = styleFromForm();
+      applyPreviewStyle(style);
+      renderCaptionOverlay();
+      schedulePreviewLayoutRefresh(style);
+      // Cancel any pending debounce that captured a stale style
+      // (from before the variant change), then send immediately.
+      cancelPreviewFrameDebounce();
+      void requestPreviewFrame(style);
+    });
+  });
+}
+
+function variantToCssProps(variant) {
+  const lower = String(variant || "").toLowerCase();
+  const isItalic = lower.includes("italic") || lower.includes("oblique");
+
+  let weight = 400;
+  if (lower.includes("thin") || lower.includes("hairline")) weight = 100;
+  else if (lower.includes("extralight") || lower.includes("ultralight")) weight = 200;
+  else if (lower.includes("light")) weight = 300;
+  else if (lower.includes("medium")) weight = 500;
+  else if (lower.includes("semibold") || lower.includes("demibold")) weight = 600;
+  else if (lower.includes("extrabold") || lower.includes("ultrabold")) weight = 800;
+  else if (lower.includes("black") || lower.includes("heavy")) weight = 900;
+  else if (lower.includes("bold")) weight = 700;
+
+  return { weight, italic: isItalic };
 }
 
 function exportPresetOptions() {
@@ -572,13 +681,19 @@ async function requestPreviewFrame(style) {
         }),
       },
     );
-    if (!response.ok || token !== state.previewFrameToken) return;
+    if (!response.ok) return;
     const data = await response.json();
-    if (token !== state.previewFrameToken || !data.image) return;
+    if (!data.image) return;
+    // Accept the response if this is still the latest token, OR if no
+    // newer response has been displayed yet (prevents scheduled debounced
+    // calls from rejecting user-initiated font changes).
+    if (token < (state.previewFrameLastShown || 0)) return;
     refs.captionPreviewFrame.src = `data:image/png;base64,${data.image}`;
     refs.captionPreviewFrame.decode().then(() => {
-      if (token !== state.previewFrameToken) return;
+      if (token < (state.previewFrameLastShown || 0)) return;
+      state.previewFrameLastShown = token;
       refs.captionPreviewFrame.classList.add("active");
+      refs.captionOverlay.classList.remove("drag-active");
       state.previewFrameActive = true;
     }).catch(() => {});
   } catch (error) {
@@ -598,8 +713,18 @@ function schedulePreviewFrame(style, delayMs) {
   const delay = delayMs !== undefined ? delayMs : (refs.videoPlayer.paused ? 100 : 150);
   state.previewFrameDebounce = window.setTimeout(() => {
     state.previewFrameDebounce = null;
-    void requestPreviewFrame(style);
+    // Always read fresh style from the form instead of using the captured
+    // closure value — the user may have changed font/variant since this
+    // timeout was scheduled.
+    void requestPreviewFrame(styleFromForm());
   }, delay);
+}
+
+function cancelPreviewFrameDebounce() {
+  if (state.previewFrameDebounce) {
+    clearTimeout(state.previewFrameDebounce);
+    state.previewFrameDebounce = null;
+  }
 }
 
 function formatTime(seconds) {
@@ -669,6 +794,18 @@ function previewFontCandidates(fontFamily, style = {}) {
     .map((family) => family.replace(/^['"]|['"]$/g, ""));
 
   const primary = families[0];
+  const variant = String(style.font_variant || "").trim();
+
+  // When a variant is selected, use its full font name as the primary candidate.
+  // This works because loadSystemFonts() injects @font-face rules with
+  // src: local("fullName") for every variant, making them valid CSS families.
+  if (variant && variant.toLowerCase() !== "regular") {
+    const variantMap = state.systemFontMap[primary];
+    const fullName = (variantMap && variantMap[variant]) || `${primary} ${variant}`;
+    const candidates = [fullName, ...families, "sans-serif"];
+    return Array.from(new Set(candidates.map(quotedFontFamily).filter(Boolean)));
+  }
+
   const suffix =
     style.bold && style.italic
       ? " Bold Italic"
@@ -849,9 +986,40 @@ async function loadSystemFonts() {
   try {
     setStatus("Loading system fonts...");
     const fonts = await window.queryLocalFonts();
-    const families = Array.from(new Set(fonts.map((font) => font.family)));
+    const familyMap = {};
+    const fontFaceRules = [];
+    for (const font of fonts) {
+      if (!familyMap[font.family]) familyMap[font.family] = {};
+      if (!familyMap[font.family][font.style]) {
+        familyMap[font.family][font.style] = font.fullName;
+        // Register each variant as its own CSS font-family via @font-face + local()
+        const escaped = font.fullName.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+        const srcParts = [`local("${escaped}")`];
+        if (font.postscriptName) {
+          srcParts.push(`local("${font.postscriptName.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}")`);
+        }
+        fontFaceRules.push(
+          `@font-face { font-family: "${escaped}"; src: ${srcParts.join(", ")}; }`,
+        );
+      }
+    }
+    // Inject @font-face rules so the browser can resolve each variant by full name
+    let styleEl = document.getElementById("systemFontFaces");
+    if (!styleEl) {
+      styleEl = document.createElement("style");
+      styleEl.id = "systemFontFaces";
+      document.head.append(styleEl);
+    }
+    styleEl.textContent = fontFaceRules.join("\n");
+    state.systemFontMap = familyMap;
+    const families = Object.keys(familyMap).sort();
     populateFontOptions(families);
-    setStatus(`Loaded ${families.length} system fonts`);
+    const currentFamily = refs.fontFamilyInput.value;
+    if (currentFamily && familyMap[currentFamily]) {
+      populateVariantOptions(Object.keys(familyMap[currentFamily]));
+      syncFontVariantSelect(refs.fontVariantInput.value || "Regular");
+    }
+    setStatus(`Loaded ${families.length} system font families`);
   } catch (error) {
     console.error(error);
     setStatus("System font access was denied");
@@ -878,6 +1046,7 @@ function styleFromForm() {
   const formData = new FormData(refs.styleForm);
   return {
     font_family: formData.get("font_family"),
+    font_variant: formData.get("font_variant") || "",
     font_size: Number(formData.get("font_size")),
     text_color: formData.get("text_color"),
     active_color: formData.get("active_color"),
@@ -992,6 +1161,11 @@ function populateStyleForm(style) {
 
   refs.styleForm.elements.position.value = anchorYToPosition(Number(normalizedStyle.anchor_y_pct));
   syncFontFamilySelect(normalizedStyle.font_family);
+  const variantMap = normalizedStyle.font_family && state.systemFontMap[normalizedStyle.font_family];
+  if (variantMap) {
+    populateVariantOptions(Object.keys(variantMap));
+  }
+  syncFontVariantSelect(normalizedStyle.font_variant || "");
   syncAllHexInputs();
   applyPreviewStyle(normalizedStyle);
 }
@@ -1089,6 +1263,14 @@ function applyStylePatch(patch, render = true) {
 
   if (patch.font_family !== undefined) {
     syncFontFamilySelect(patch.font_family);
+    const patchVariantMap = state.systemFontMap[patch.font_family];
+    if (patchVariantMap) {
+      populateVariantOptions(Object.keys(patchVariantMap));
+    }
+  }
+
+  if (patch.font_variant !== undefined) {
+    syncFontVariantSelect(patch.font_variant);
   }
 
   const style = styleFromForm();
@@ -1509,8 +1691,17 @@ function renderCaptionOverlay() {
   if (state.dragState) {
     frame.classList.add("is-dragging");
   }
-  frame.style.fontWeight = style.bold ? "700" : "400";
-  frame.style.fontStyle = style.italic ? "italic" : "normal";
+  const variant = String(style.font_variant || "").trim();
+  const hasVariant = variant && variant.toLowerCase() !== "regular";
+  if (hasVariant) {
+    // @font-face local() already points to the exact variant file,
+    // so use normal weight/style — the font IS the variant.
+    frame.style.fontWeight = "normal";
+    frame.style.fontStyle = "normal";
+  } else {
+    frame.style.fontWeight = style.bold ? "700" : "400";
+    frame.style.fontStyle = style.italic ? "italic" : "normal";
+  }
   frame.style.fontFamily = buildFontFamilyValue(style.font_family, style);
   frame.style.fontSynthesis = "none";
   frame.style.textTransform = style.uppercase ? "uppercase" : "none";
@@ -2027,6 +2218,9 @@ async function boot() {
   refs.fontFamilyTrigger.addEventListener("click", () => {
     toggleFontPicker();
   });
+  refs.fontVariantTrigger.addEventListener("click", () => {
+    toggleVariantPicker();
+  });
   refs.videoExportPresetTrigger.addEventListener("click", () => {
     toggleVideoExportPresetPicker();
   });
@@ -2081,6 +2275,9 @@ async function boot() {
     }
     if (refs.fontFamilyPicker && !refs.fontFamilyPicker.contains(event.target)) {
       toggleFontPicker(false);
+    }
+    if (refs.fontVariantPicker && !refs.fontVariantPicker.contains(event.target)) {
+      toggleVariantPicker(false);
     }
     if (refs.videoExportPresetPicker && !refs.videoExportPresetPicker.contains(event.target)) {
       toggleVideoExportPresetPicker(false);

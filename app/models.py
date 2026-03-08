@@ -33,6 +33,7 @@ class TranscriptSegment(BaseModel):
 
 class CaptionStyle(BaseModel):
     font_family: str = "Trebuchet MS"
+    font_variant: str = ""
     font_size: int = 56
     text_color: str = "#FFFFFF"
     active_color: str = "#FF4F9A"

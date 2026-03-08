@@ -155,7 +155,14 @@
                     </div>
                     <button id="loadFontsButton" type="button" class="ghost inline-action">Load Fonts</button>
                   </div>
-                  <input id="fontFamilyInput" name="font_family" type="text" value="Trebuchet MS" />
+                  <div class="font-variant-row">
+                    <div id="fontVariantPicker" class="font-picker">
+                      <button id="fontVariantTrigger" type="button" class="font-picker-trigger ghost">Regular</button>
+                      <div id="fontVariantMenu" class="font-picker-menu" hidden></div>
+                    </div>
+                  </div>
+                  <input id="fontFamilyInput" name="font_family" type="hidden" value="Trebuchet MS" />
+                  <input id="fontVariantInput" name="font_variant" type="hidden" value="" />
                 </div>
               </label>
               <label>

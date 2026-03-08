@@ -836,6 +836,11 @@ label {
   gap: 4px;
 }
 
+.font-variant-row {
+  display: grid;
+  grid-template-columns: 1fr;
+}
+
 .font-picker { position: relative; }
 
 .font-picker-trigger {
