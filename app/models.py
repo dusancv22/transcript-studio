@@ -82,6 +82,8 @@ class TranscriptProject(BaseModel):
     duration: float = 0.0
     video_width: int = 1080
     video_height: int = 1920
+    preferred_video_export_dir: str | None = None
+    preferred_video_export_name: str | None = None
     caption_style: CaptionStyle = Field(default_factory=CaptionStyle)
     segments: list[TranscriptSegment] = Field(default_factory=list)
     caption_chunks: list[CaptionChunk] = Field(default_factory=list)
@@ -120,3 +122,12 @@ class CaptionExportResponse(BaseModel):
 
 class VideoExportResponse(BaseModel):
     video_url: str
+    local_path: str | None = None
+
+
+class VideoExportRequest(BaseModel):
+    preset: Literal["source_max", "2160p", "1440p", "1080p", "720p"] = "source_max"
+    output_dir: str | None = None
+    output_name: str | None = None
+    output_path: str | None = None
+    caption_style: CaptionStyle | None = None

@@ -1,22 +1,35 @@
 from __future__ import annotations
 
+import base64
 import logging
 import shutil
 from pathlib import Path
+import tkinter as tk
+from tkinter import filedialog
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from app.alignment import update_segment_text
-from app.captions import build_caption_chunks, burn_captions, export_captions
+from app.captions import (
+    build_caption_chunks,
+    build_chunk_layout_map,
+    burn_captions,
+    copy_export_to_output_path,
+    export_captions,
+    render_preview_frame,
+)
 from app.config import DEFAULT_MODEL_PATH, DEFAULT_MODEL_SIZE, PROJECTS_DIR, STATIC_DIR
 from app.models import (
     CaptionExportResponse,
+    CaptionStyle,
     PathImportRequest,
     StyleUpdateRequest,
     TranscriptProject,
     TranscriptUpdateRequest,
+    VideoExportRequest,
     VideoExportResponse,
     make_id,
     utc_now,
@@ -73,6 +86,55 @@ def index() -> FileResponse:
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/api/system/pick-folder")
+def pick_folder(initial_dir: str | None = Query(default=None)) -> dict[str, str | None]:
+    initial_path = Path(initial_dir).expanduser() if initial_dir else PROJECTS_DIR
+    if not initial_path.exists():
+        initial_path = PROJECTS_DIR
+
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+
+    try:
+        selected = filedialog.askdirectory(initialdir=str(initial_path), mustexist=False)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Could not open folder picker: {exc}") from exc
+    finally:
+        root.destroy()
+
+    return {"path": selected or None}
+
+
+@app.get("/api/system/pick-save-video")
+def pick_save_video(
+    initial_dir: str | None = Query(default=None),
+    initial_name: str | None = Query(default=None),
+) -> dict[str, str | None]:
+    initial_path = Path(initial_dir).expanduser() if initial_dir else PROJECTS_DIR
+    if not initial_path.exists():
+        initial_path = PROJECTS_DIR
+
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+
+    try:
+        selected = filedialog.asksaveasfilename(
+            initialdir=str(initial_path),
+            initialfile=initial_name or "captioned-video.mp4",
+            defaultextension=".mp4",
+            filetypes=[("MP4 Video File", "*.mp4")],
+            title="Export MP4",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Could not open save dialog: {exc}") from exc
+    finally:
+        root.destroy()
+
+    return {"path": selected or None}
 
 
 @app.get("/api/projects")
@@ -167,6 +229,38 @@ def update_style(project_id: str, payload: StyleUpdateRequest) -> dict:
     return project.model_dump(mode="json")
 
 
+@app.post("/api/projects/{project_id}/preview-layout")
+def preview_layout(project_id: str, payload: StyleUpdateRequest) -> dict:
+    project = store.load(project_id)
+    chunks = build_caption_chunks(project.segments, payload.caption_style)
+    layouts = build_chunk_layout_map(chunks, payload.caption_style, project.video_width, project.video_height)
+    return {
+        "caption_chunks": [chunk.model_dump(mode="json") for chunk in chunks],
+        "layouts": layouts,
+    }
+
+
+class PreviewFrameRequest(BaseModel):
+    time: float = 0.0
+    caption_style: CaptionStyle | None = None
+
+
+@app.post("/api/projects/{project_id}/preview-frame")
+def preview_frame(project_id: str, payload: PreviewFrameRequest) -> dict:
+    """Render a single caption overlay frame using Pillow.  Returns a
+    base64-encoded transparent PNG that matches the export rendering."""
+    project = store.load(project_id)
+    project_dir = store.project_dir(project.id)
+    try:
+        png_bytes = render_preview_frame(
+            project, project_dir, payload.time, style=payload.caption_style,
+        )
+    except Exception as exc:
+        logging.exception("Preview frame rendering failed")
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return {"image": base64.b64encode(png_bytes).decode("ascii")}
+
+
 @app.post("/api/projects/{project_id}/exports/captions")
 def create_caption_exports(project_id: str) -> CaptionExportResponse:
     project = store.load(project_id)
@@ -179,13 +273,39 @@ def create_caption_exports(project_id: str) -> CaptionExportResponse:
 
 
 @app.post("/api/projects/{project_id}/exports/video")
-def create_burned_video(project_id: str) -> VideoExportResponse:
+def create_burned_video(project_id: str, payload: VideoExportRequest) -> VideoExportResponse:
     project = store.load(project_id)
     project_dir = store.project_dir(project.id)
-    _, ass_path = export_captions(project, project_dir)
-    output_path = burn_captions(project, project_dir, ass_path)
+    export_style = payload.caption_style or project.caption_style
+    export_project = project.model_copy(
+        update={
+            "caption_style": export_style,
+            "caption_chunks": build_caption_chunks(project.segments, export_style),
+        }
+    )
+    _, ass_path = export_captions(export_project, project_dir)
+    output_path = burn_captions(export_project, project_dir, ass_path, preset=payload.preset)
+    copied_path = copy_export_to_output_path(output_path, payload.output_path)
+    preferred_dir = project.preferred_video_export_dir
+    preferred_name = project.preferred_video_export_name
+    if copied_path is not None:
+        preferred_dir = str(copied_path.parent)
+        preferred_name = copied_path.name
+    if (
+        preferred_dir != project.preferred_video_export_dir
+        or preferred_name != project.preferred_video_export_name
+    ):
+        project = project.model_copy(
+            update={
+                "preferred_video_export_dir": preferred_dir,
+                "preferred_video_export_name": preferred_name,
+                "updated_at": utc_now(),
+            }
+        )
+        store.save(project)
     return VideoExportResponse(
-        video_url=f"/api/projects/{project.id}/exports/{output_path.name}"
+        video_url=f"/api/projects/{project.id}/exports/{output_path.name}",
+        local_path=str(copied_path) if copied_path else None,
     )
 
 

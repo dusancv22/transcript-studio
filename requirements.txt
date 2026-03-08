@@ -4,3 +4,4 @@ jinja2
 faster-whisper
 ffmpeg-python
 torch
+Pillow

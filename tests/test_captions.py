@@ -4,7 +4,15 @@ import unittest
 from pathlib import Path
 import shutil
 
-from app.captions import build_caption_chunks, write_ass, write_srt
+from app.captions import (
+    build_caption_chunks,
+    copy_export_to_directory,
+    copy_export_to_named_destination,
+    copy_export_to_output_path,
+    scale_filter_for_preset,
+    write_ass,
+    write_srt,
+)
 from app.models import CaptionStyle, TranscriptSegment, Word
 
 
@@ -62,13 +70,20 @@ class CaptionTests(unittest.TestCase):
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
 
-        self.assertIn("Style: ActiveWord", ass_text)
+        self.assertIn("Style: ActiveWordText", ass_text)
+        self.assertIn("Style: ActiveBox", ass_text)
         self.assertIn("Style: FutureWord", ass_text)
         self.assertIn("&HFF", ass_text)
-        self.assertIn(r"{\rActiveWord\bord0\xshad0\yshad0\blur0}", ass_text)
+        self.assertIn(r"{\an7\pos(", ass_text)
+        self.assertIn(r"{\an5\pos(", ass_text)
+        self.assertIn(r"{\an7\pos(", ass_text)
+        self.assertIn(r"\p1", ass_text)
+        self.assertNotIn(r"{\rActiveWord\xshad0\yshad0\blur0}", ass_text)
+        self.assertRegex(ass_text, r"Style: ActiveWordText,[^\n]*,1,0,0,")
         self.assertIn(r"\xshad4\yshad6\blur12", ass_text)
         self.assertIn("&H33332211", ass_text)
         self.assertIn("Dialogue: 0", ass_text)
+        self.assertIn("Dialogue: 1", ass_text)
         self.assertIn("00:00:00,000 -->", srt_text)
         self.assertIn("caption export", srt_text)
 
@@ -95,6 +110,64 @@ class CaptionTests(unittest.TestCase):
         chunks = build_caption_chunks([segment], style)
 
         self.assertEqual([chunk.text for chunk in chunks], ["send us a message", '"HONEYBEE"', "and we will reply"])
+
+    def test_export_preset_only_downscales_when_source_is_larger(self) -> None:
+        self.assertIsNone(scale_filter_for_preset(1080, 1920, "source_max"))
+        self.assertIsNone(scale_filter_for_preset(1080, 1920, "2160p"))
+        self.assertIn("1440", scale_filter_for_preset(2160, 3840, "1440p"))
+
+    def test_export_copy_to_directory_writes_mp4_copy(self) -> None:
+        base_dir = Path("tests") / "_tmp_export_copy"
+        source_dir = base_dir / "source"
+        output_dir = base_dir / "output"
+        shutil.rmtree(base_dir, ignore_errors=True)
+        source_dir.mkdir(parents=True, exist_ok=True)
+        source_file = source_dir / "video.mp4"
+        source_file.write_bytes(b"fake-mp4")
+
+        try:
+            copied = copy_export_to_directory(source_file, str(output_dir))
+            self.assertIsNotNone(copied)
+            self.assertTrue(copied.exists())
+            self.assertEqual(copied.read_bytes(), b"fake-mp4")
+        finally:
+            shutil.rmtree(base_dir, ignore_errors=True)
+
+    def test_export_copy_to_named_destination_uses_custom_name(self) -> None:
+        base_dir = Path("tests") / "_tmp_export_named_copy"
+        source_dir = base_dir / "source"
+        output_dir = base_dir / "output"
+        shutil.rmtree(base_dir, ignore_errors=True)
+        source_dir.mkdir(parents=True, exist_ok=True)
+        source_file = source_dir / "video.mp4"
+        source_file.write_bytes(b"fake-mp4")
+
+        try:
+            copied = copy_export_to_named_destination(source_file, str(output_dir), "final_cut_v2")
+            self.assertIsNotNone(copied)
+            self.assertEqual(copied.name, "final_cut_v2.mp4")
+            self.assertTrue(copied.exists())
+            self.assertEqual(copied.read_bytes(), b"fake-mp4")
+        finally:
+            shutil.rmtree(base_dir, ignore_errors=True)
+
+    def test_export_copy_to_output_path_uses_full_save_path(self) -> None:
+        base_dir = Path("tests") / "_tmp_export_save_path"
+        source_dir = base_dir / "source"
+        shutil.rmtree(base_dir, ignore_errors=True)
+        source_dir.mkdir(parents=True, exist_ok=True)
+        source_file = source_dir / "video.mp4"
+        source_file.write_bytes(b"fake-mp4")
+        output_path = base_dir / "chosen" / "my export"
+
+        try:
+            copied = copy_export_to_output_path(source_file, str(output_path))
+            self.assertIsNotNone(copied)
+            self.assertEqual(copied.name, "my export.mp4")
+            self.assertTrue(copied.exists())
+            self.assertEqual(copied.read_bytes(), b"fake-mp4")
+        finally:
+            shutil.rmtree(base_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

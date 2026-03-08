@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Descript Clone Prototype</title>
-    <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="stylesheet" href="/static/styles.css?v=20260307b" />
   </head>
   <body>
     <div class="app-shell">
@@ -17,30 +17,15 @@
 
         <section class="panel">
           <h2>Import Video</h2>
-          <form id="pathImportForm" class="stacked-form">
-            <label>
-              <span>Local video path</span>
-              <input
-                id="videoPathInput"
-                name="videoPath"
-                type="text"
-                placeholder="C:\Videos\clip.mp4"
-                required
-              />
-            </label>
-            <label>
-              <span>Project title</span>
-              <input id="titleInput" name="title" type="text" placeholder="Optional" />
-            </label>
-            <button type="submit">Import From Path</button>
-          </form>
-
-          <div class="divider"><span>or</span></div>
-
           <form id="fileImportForm" class="stacked-form">
-            <label class="file-label">
-              <span>Select local file</span>
+            <label class="upload-picker" for="videoFileInput">
+              <span class="upload-picker-label">Select local file</span>
               <input id="videoFileInput" name="video" type="file" accept="video/*,audio/*" required />
+              <span class="upload-picker-body">
+                <strong>Choose video or audio</strong>
+                <span id="videoFileName" class="upload-picker-name">No file selected yet</span>
+              </span>
+              <span class="upload-picker-action">Browse Files</span>
             </label>
             <button type="submit" class="secondary">Upload And Import</button>
           </form>
@@ -116,15 +101,24 @@
             <div class="video-stage-shell">
               <div id="videoStage" class="video-stage">
                 <video id="videoPlayer" controls playsinline preload="metadata"></video>
+                <img id="captionPreviewFrame" class="caption-preview-frame" alt="" />
                 <div id="captionOverlay" class="caption-overlay"></div>
               </div>
             </div>
             <p class="preview-help muted">Click the live captions to select them, drag to move them, then use the inline controls or the fields below and save when you’re happy.</p>
 
             <div class="timeline-panel">
-              <div class="panel-heading tight">
-                <h2>Caption Timeline</h2>
-                <p id="timelineMeta" class="muted">No caption chunks yet.</p>
+              <div class="panel-heading tight timeline-heading">
+                <div>
+                  <h2>Caption Timeline</h2>
+                  <p id="timelineMeta" class="muted">No caption chunks yet.</p>
+                </div>
+                <div class="timeline-controls">
+                  <span id="timelineRange" class="timeline-range muted"></span>
+                  <button id="timelinePrevButton" type="button" class="ghost timeline-control">Prev</button>
+                  <button id="timelineFocusButton" type="button" class="ghost timeline-control">Current</button>
+                  <button id="timelineNextButton" type="button" class="ghost timeline-control">Next</button>
+                </div>
               </div>
               <div id="captionTimeline" class="caption-timeline"></div>
             </div>
@@ -324,9 +318,32 @@
             <div class="panel-heading tight">
               <h2>Exports</h2>
             </div>
+            <label class="export-preset-field">
+              <span>Video export preset</span>
+              <div id="videoExportPresetPicker" class="font-picker">
+                <input id="videoExportPreset" type="hidden" value="source_max" />
+                <button id="videoExportPresetTrigger" type="button" class="font-picker-trigger ghost">Source Max Quality</button>
+                <div id="videoExportPresetMenu" class="font-picker-menu" hidden>
+                  <button type="button" class="font-picker-option" data-export-preset="source_max">Source Max Quality</button>
+                  <button type="button" class="font-picker-option" data-export-preset="2160p">2160p High Quality</button>
+                  <button type="button" class="font-picker-option" data-export-preset="1440p">1440p Smaller</button>
+                  <button type="button" class="font-picker-option" data-export-preset="1080p">1080p Smaller</button>
+                  <button type="button" class="font-picker-option" data-export-preset="720p">720p Smaller</button>
+                </div>
+              </div>
+            </label>
+            <p id="videoExportHint" class="muted export-hint">Export MP4 opens a save dialog so you can choose the folder and file name together.</p>
             <div class="export-actions">
               <button id="exportCaptionsButton" class="secondary">Export ASS + SRT</button>
-              <button id="burnVideoButton">Burn Captions Into MP4</button>
+              <button id="burnVideoButton">Export MP4</button>
+            </div>
+            <div id="exportProgress" class="export-progress" hidden>
+              <div class="export-progress-head">
+                <strong id="exportProgressLabel">Preparing export...</strong>
+              </div>
+              <div class="export-progress-bar" aria-hidden="true">
+                <span class="export-progress-fill"></span>
+              </div>
             </div>
             <div id="exportLinks" class="export-links muted">No exports yet.</div>
           </section>
@@ -334,6 +351,6 @@
       </main>
     </div>
 
-    <script src="/static/app.js" defer></script>
+    <script src="/static/app.js?v=20260307b" defer></script>
   </body>
 </html>

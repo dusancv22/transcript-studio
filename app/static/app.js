@@ -1,22 +1,33 @@
 const state = {
   project: null,
   projects: [],
+  previewChunks: null,
+  previewLayouts: null,
+  layoutRequestToken: 0,
+  layoutDebounceTimer: null,
   overlaySelected: false,
   dragState: null,
   fontPickerTypeBuffer: "",
   fontPickerTypeTimer: null,
+  exportPresetTypeBuffer: "",
+  exportPresetTypeTimer: null,
+  timelineWindowStart: 0,
+  timelineWindowSize: 12,
+  timelineFollowCurrent: true,
+  lastTimelineActiveIndex: -1,
   snapGuides: {
     x: null,
     y: null,
   },
+  previewFrameToken: 0,
+  previewFrameDebounce: null,
+  previewFrameActive: false,
 };
 
 const refs = {
-  pathImportForm: document.querySelector("#pathImportForm"),
   fileImportForm: document.querySelector("#fileImportForm"),
-  videoPathInput: document.querySelector("#videoPathInput"),
-  titleInput: document.querySelector("#titleInput"),
   videoFileInput: document.querySelector("#videoFileInput"),
+  videoFileName: document.querySelector("#videoFileName"),
   projectList: document.querySelector("#projectList"),
   projectTitle: document.querySelector("#projectTitle"),
   projectMeta: document.querySelector("#projectMeta"),
@@ -28,8 +39,13 @@ const refs = {
   videoStage: document.querySelector("#videoStage"),
   videoPlayer: document.querySelector("#videoPlayer"),
   captionOverlay: document.querySelector("#captionOverlay"),
+  captionPreviewFrame: document.querySelector("#captionPreviewFrame"),
   captionTimeline: document.querySelector("#captionTimeline"),
   timelineMeta: document.querySelector("#timelineMeta"),
+  timelineRange: document.querySelector("#timelineRange"),
+  timelinePrevButton: document.querySelector("#timelinePrevButton"),
+  timelineFocusButton: document.querySelector("#timelineFocusButton"),
+  timelineNextButton: document.querySelector("#timelineNextButton"),
   styleForm: document.querySelector("#styleForm"),
   futureOpacityValue: document.querySelector("#futureOpacityValue"),
   shadowOpacityValue: document.querySelector("#shadowOpacityValue"),
@@ -41,11 +57,20 @@ const refs = {
   saveStyleButton: document.querySelector("#saveStyleButton"),
   exportCaptionsButton: document.querySelector("#exportCaptionsButton"),
   burnVideoButton: document.querySelector("#burnVideoButton"),
+  videoExportPresetPicker: document.querySelector("#videoExportPresetPicker"),
+  videoExportPreset: document.querySelector("#videoExportPreset"),
+  videoExportPresetTrigger: document.querySelector("#videoExportPresetTrigger"),
+  videoExportPresetMenu: document.querySelector("#videoExportPresetMenu"),
+  videoExportHint: document.querySelector("#videoExportHint"),
+  exportProgress: document.querySelector("#exportProgress"),
+  exportProgressLabel: document.querySelector("#exportProgressLabel"),
   exportLinks: document.querySelector("#exportLinks"),
   refreshProjectsButton: document.querySelector("#refreshProjectsButton"),
   presetButtons: document.querySelectorAll("[data-preset]"),
   colorHexInputs: document.querySelectorAll(".color-hex-input"),
 };
+
+const debugParams = new URLSearchParams(window.location.search);
 
 const stylePresets = {
   "descript-pop": {
@@ -136,6 +161,30 @@ const stylePresets = {
 
 function setStatus(message) {
   refs.statusPill.textContent = message;
+}
+
+function updateVideoExportHint() {
+  if (!refs.videoExportPreset || !refs.videoExportHint || !state.project) {
+    return;
+  }
+
+  const sourceWidth = state.project.video_width || 1080;
+  const sourceHeight = state.project.video_height || 1920;
+  const longEdge = Math.max(sourceWidth, sourceHeight);
+  const preset = refs.videoExportPreset.value;
+
+  if (preset === "source_max") {
+    refs.videoExportHint.textContent = `Keeps the source resolution (${sourceWidth}x${sourceHeight}) and opens a save dialog so you can choose the MP4 file name and folder together.`;
+    return;
+  }
+
+  const targetLongEdge = Number.parseInt(preset, 10);
+  if (Number.isNaN(targetLongEdge) || longEdge <= targetLongEdge) {
+    refs.videoExportHint.textContent = `Source is ${sourceWidth}x${sourceHeight}, so this preset will keep the original size and then ask where to save the MP4.`;
+    return;
+  }
+
+  refs.videoExportHint.textContent = `Downscales the longest edge to ${targetLongEdge}px while preserving aspect ratio, then opens a save dialog for the final MP4.`;
 }
 
 function syncHexInputFromColorInput(colorInput, hexInput) {
@@ -236,17 +285,17 @@ function jumpFontPickerTo(prefix) {
 
 function handleFontPickerTypeahead(event) {
   if (!refs.fontFamilyMenu || refs.fontFamilyMenu.hidden) {
-    return;
+    return false;
   }
 
   if (event.altKey || event.ctrlKey || event.metaKey) {
-    return;
+    return false;
   }
 
   if (event.key === "Escape") {
     toggleFontPicker(false);
     refs.fontFamilyTrigger?.focus();
-    return;
+    return true;
   }
 
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -257,17 +306,17 @@ function handleFontPickerTypeahead(event) {
     const nextIndex = clamp(activeIndex + direction, 0, options.length - 1);
     options[nextIndex]?.focus();
     options[nextIndex]?.scrollIntoView({ block: "nearest" });
-    return;
+    return true;
   }
 
   if (event.key === "Enter" && document.activeElement?.dataset?.fontFamily) {
     event.preventDefault();
     document.activeElement.click();
-    return;
+    return true;
   }
 
   if (event.key.length !== 1 || /\s/.test(event.key)) {
-    return;
+    return false;
   }
 
   event.preventDefault();
@@ -281,6 +330,7 @@ function handleFontPickerTypeahead(event) {
   }, 700);
 
   jumpFontPickerTo(state.fontPickerTypeBuffer);
+  return true;
 }
 
 function bindFontPickerOptions() {
@@ -306,6 +356,128 @@ function bindFontPickerOptions() {
   });
 }
 
+function exportPresetOptions() {
+  if (!refs.videoExportPresetMenu) {
+    return [];
+  }
+  return Array.from(refs.videoExportPresetMenu.querySelectorAll("[data-export-preset]"));
+}
+
+function syncVideoExportPreset(value) {
+  if (!refs.videoExportPreset || !refs.videoExportPresetTrigger || !refs.videoExportPresetMenu) {
+    return;
+  }
+
+  refs.videoExportPreset.value = value;
+  const options = exportPresetOptions();
+  const match = options.find((option) => option.dataset.exportPreset === value);
+  refs.videoExportPresetTrigger.textContent = match ? match.textContent : "Choose export preset";
+  options.forEach((option) => {
+    option.classList.toggle("is-selected", option === match);
+  });
+}
+
+function toggleVideoExportPresetPicker(forceOpen) {
+  if (!refs.videoExportPresetMenu) {
+    return;
+  }
+
+  const nextOpen = forceOpen ?? refs.videoExportPresetMenu.hidden;
+  refs.videoExportPresetMenu.hidden = !nextOpen;
+  if (nextOpen) {
+    const selectedOption = exportPresetOptions().find((option) => option.classList.contains("is-selected"));
+    selectedOption?.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function jumpVideoExportPresetTo(prefix) {
+  const normalized = String(prefix || "").trim().toLowerCase();
+  if (!normalized) {
+    return;
+  }
+
+  const options = exportPresetOptions();
+  const match =
+    options.find((option) => option.textContent.toLowerCase().startsWith(normalized)) ||
+    options.find((option) => option.textContent.toLowerCase().includes(normalized));
+
+  if (!match) {
+    return;
+  }
+
+  match.scrollIntoView({ block: "nearest" });
+  match.focus({ preventScroll: true });
+}
+
+function handleVideoExportPresetTypeahead(event) {
+  if (!refs.videoExportPresetMenu || refs.videoExportPresetMenu.hidden) {
+    return false;
+  }
+
+  if (event.altKey || event.ctrlKey || event.metaKey) {
+    return false;
+  }
+
+  if (event.key === "Escape") {
+    toggleVideoExportPresetPicker(false);
+    refs.videoExportPresetTrigger?.focus();
+    return true;
+  }
+
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const options = exportPresetOptions();
+    const activeIndex = options.findIndex((option) => option === document.activeElement);
+    const direction = event.key === "ArrowDown" ? 1 : -1;
+    const nextIndex = clamp(activeIndex + direction, 0, options.length - 1);
+    options[nextIndex]?.focus();
+    options[nextIndex]?.scrollIntoView({ block: "nearest" });
+    return true;
+  }
+
+  if (event.key === "Enter" && document.activeElement?.dataset?.exportPreset) {
+    event.preventDefault();
+    document.activeElement.click();
+    return true;
+  }
+
+  if (event.key.length !== 1 || /\s/.test(event.key)) {
+    return false;
+  }
+
+  event.preventDefault();
+  state.exportPresetTypeBuffer = `${state.exportPresetTypeBuffer}${event.key.toLowerCase()}`;
+  if (state.exportPresetTypeTimer) {
+    window.clearTimeout(state.exportPresetTypeTimer);
+  }
+  state.exportPresetTypeTimer = window.setTimeout(() => {
+    state.exportPresetTypeBuffer = "";
+    state.exportPresetTypeTimer = null;
+  }, 700);
+
+  jumpVideoExportPresetTo(state.exportPresetTypeBuffer);
+  return true;
+}
+
+function bindVideoExportPresetOptions() {
+  if (!refs.videoExportPresetMenu) {
+    return;
+  }
+
+  refs.videoExportPresetMenu.querySelectorAll("[data-export-preset]").forEach((option) => {
+    if (option.dataset.bound === "true") {
+      return;
+    }
+
+    option.dataset.bound = "true";
+    option.addEventListener("click", () => {
+      syncVideoExportPreset(option.dataset.exportPreset);
+      toggleVideoExportPresetPicker(false);
+      updateVideoExportHint();
+    });
+  });
+}
+
 async function api(url, options = {}) {
   const response = await fetch(url, options);
   if (!response.ok) {
@@ -319,6 +491,115 @@ async function api(url, options = {}) {
     throw new Error(detail);
   }
   return response.json();
+}
+
+function currentCaptionChunks() {
+  if (Array.isArray(state.previewChunks) && state.previewChunks.length) {
+    return state.previewChunks;
+  }
+  return state.project?.caption_chunks || [];
+}
+
+function applyPreviewLayoutData(payload) {
+  state.previewChunks = Array.isArray(payload?.caption_chunks) ? payload.caption_chunks : null;
+  state.previewLayouts = payload?.layouts || null;
+}
+
+function clearPreviewLayoutData() {
+  state.previewChunks = null;
+  state.previewLayouts = null;
+}
+
+async function refreshPreviewLayout(style, { render = true } = {}) {
+  if (!state.project) {
+    return;
+  }
+
+  const token = ++state.layoutRequestToken;
+  try {
+    const payload = await api(`/api/projects/${state.project.id}/preview-layout`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        caption_style: style,
+      }),
+    });
+    if (token !== state.layoutRequestToken) {
+      return;
+    }
+    applyPreviewLayoutData(payload);
+    if (render) {
+      renderProjectMeta();
+      renderTimeline();
+      renderCaptionOverlay();
+    }
+  } catch (error) {
+    // Keep UI responsive with local fallback if preview layout endpoint fails.
+    console.error(error);
+  }
+}
+
+function schedulePreviewLayoutRefresh(style) {
+  if (state.layoutDebounceTimer) {
+    clearTimeout(state.layoutDebounceTimer);
+  }
+  state.layoutDebounceTimer = window.setTimeout(() => {
+    state.layoutDebounceTimer = null;
+    void refreshPreviewLayout(style, { render: true });
+  }, 120);
+}
+
+// ---------------------------------------------------------------------------
+// Server-rendered preview frame (uses the same FFmpeg/libass pipeline as
+// the export, guaranteeing pixel-identical caption rendering).
+// ---------------------------------------------------------------------------
+
+async function requestPreviewFrame(style) {
+  if (!state.project) return;
+  const token = ++state.previewFrameToken;
+  const time = refs.videoPlayer.currentTime || 0;
+  try {
+    const response = await fetch(
+      `/api/projects/${state.project.id}/preview-frame`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          time,
+          caption_style: style || null,
+        }),
+      },
+    );
+    if (!response.ok || token !== state.previewFrameToken) return;
+    const data = await response.json();
+    if (token !== state.previewFrameToken || !data.image) return;
+    refs.captionPreviewFrame.src = `data:image/png;base64,${data.image}`;
+    refs.captionPreviewFrame.decode().then(() => {
+      if (token !== state.previewFrameToken) return;
+      refs.captionPreviewFrame.classList.add("active");
+      state.previewFrameActive = true;
+    }).catch(() => {});
+  } catch (error) {
+    console.error("Preview frame request failed:", error);
+  }
+}
+
+function hidePreviewFrame() {
+  refs.captionPreviewFrame.classList.remove("active");
+  state.previewFrameActive = false;
+}
+
+function schedulePreviewFrame(style, delayMs) {
+  if (state.previewFrameDebounce) {
+    clearTimeout(state.previewFrameDebounce);
+  }
+  const delay = delayMs !== undefined ? delayMs : (refs.videoPlayer.paused ? 100 : 150);
+  state.previewFrameDebounce = window.setTimeout(() => {
+    state.previewFrameDebounce = null;
+    void requestPreviewFrame(style);
+  }, delay);
 }
 
 function formatTime(seconds) {
@@ -367,23 +648,48 @@ function hexToRgba(hexColor, opacityPct = 100) {
   return `rgba(${red}, ${green}, ${blue}, ${opacity})`;
 }
 
-function buildFontFamilyValue(fontFamily) {
+function quotedFontFamily(family) {
+  const unquoted = String(family || "").trim().replace(/^['"]|['"]$/g, "");
+  if (!unquoted) {
+    return null;
+  }
+  return /^[a-z0-9_-]+$/i.test(unquoted) ? unquoted : `"${unquoted.replace(/"/g, '\\"')}"`;
+}
+
+function previewFontCandidates(fontFamily, style = {}) {
   const raw = String(fontFamily || "").trim();
   if (!raw) {
-    return '"Trebuchet MS", sans-serif';
+    return ['"Trebuchet MS"', "sans-serif"];
   }
 
   const families = raw
     .split(",")
     .map((family) => family.trim())
     .filter(Boolean)
-    .map((family) => {
-      const unquoted = family.replace(/^['"]|['"]$/g, "");
-      return /^[a-z0-9_-]+$/i.test(unquoted) ? unquoted : `"${unquoted.replace(/"/g, '\\"')}"`;
-    });
+    .map((family) => family.replace(/^['"]|['"]$/g, ""));
 
-  families.push("sans-serif");
-  return families.join(", ");
+  const primary = families[0];
+  const suffix =
+    style.bold && style.italic
+      ? " Bold Italic"
+      : style.bold
+        ? " Bold"
+        : style.italic
+          ? " Italic"
+          : "";
+
+  const candidates = [];
+  if (primary && suffix) {
+    candidates.push(`${primary}${suffix}`);
+  }
+  candidates.push(...families);
+  candidates.push("sans-serif");
+
+  return Array.from(new Set(candidates.map(quotedFontFamily).filter(Boolean)));
+}
+
+function buildFontFamilyValue(fontFamily, style = {}) {
+  return previewFontCandidates(fontFamily, style).join(", ");
 }
 
 function positionToAnchorY(position) {
@@ -458,42 +764,33 @@ function layoutCaptionLines(words, style) {
   return groups;
 }
 
-function buildPreviewTextShadow(
-  outlineSize,
-  outlineColor,
+function buildPreviewDropShadow(
   shadowX,
   shadowY,
   shadowBlur,
   shadowColor,
   shadowOpacity = 1,
 ) {
-  const outline = Math.max(Number(outlineSize), 0);
   const offsetX = Number(shadowX) || 0;
   const offsetY = Number(shadowY) || 0;
   const blur = Math.max(Number(shadowBlur), 0);
-  const outlineLayers = [];
-
-  if (outline > 0) {
-    const offsets = [
-      [-outline, 0],
-      [outline, 0],
-      [0, -outline],
-      [0, outline],
-      [-outline, -outline],
-      [outline, -outline],
-      [-outline, outline],
-      [outline, outline],
-    ];
-    offsets.forEach(([x, y]) => {
-      outlineLayers.push(`${x}px ${y}px 0 ${outlineColor}`);
-    });
-  }
-
-  const layers = [...outlineLayers];
-  if (offsetX || offsetY || blur) {
-    layers.push(`${offsetX}px ${offsetY}px ${blur}px ${hexToRgba(shadowColor, Number(shadowOpacity) * 100)}`);
+  const layers = [];
+  if (offsetX || offsetY || blur > 0) {
+    const color = hexToRgba(shadowColor, Number(shadowOpacity) * 100);
+    layers.push(`${offsetX}px ${offsetY}px ${blur}px ${color}`);
   }
   return layers.join(", ") || "none";
+}
+
+function activeWordMetrics(style, previewScale) {
+  const scaledFontSize = Math.max(Number(style.font_size) * previewScale, 8);
+  return {
+    padX: Math.max(3, Math.round(scaledFontSize * 0.14)),
+    padY: Math.max(1, Math.round(scaledFontSize * 0.07)),
+    radius: Math.max(4, Math.round(scaledFontSize * 0.16)),
+    wordGap: Math.max(4, Math.round(scaledFontSize * 0.08)),
+    lineGap: Math.max(2, Math.round(scaledFontSize * 0.06)),
+  };
 }
 
 function updateFutureOpacityLabel(value) {
@@ -534,6 +831,15 @@ function resolveShadowSettings(style) {
   };
 }
 
+function syncVideoFileSelection() {
+  if (!refs.videoFileName || !refs.videoFileInput) {
+    return;
+  }
+
+  const file = refs.videoFileInput.files?.[0];
+  refs.videoFileName.textContent = file ? file.name : "No file selected yet";
+}
+
 async function loadSystemFonts() {
   if (typeof window.queryLocalFonts !== "function") {
     setStatus("System font access is not supported in this browser");
@@ -550,6 +856,22 @@ async function loadSystemFonts() {
     console.error(error);
     setStatus("System font access was denied");
   }
+}
+
+async function pickVideoSavePath() {
+  const defaultName = state.project?.preferred_video_export_name || `${state.project?.title || "captioned-video"}.mp4`;
+  const defaultDir = state.project?.preferred_video_export_dir || "";
+  const query = new URLSearchParams();
+  if (defaultDir) {
+    query.set("initial_dir", defaultDir);
+  }
+  if (defaultName) {
+    query.set("initial_name", defaultName);
+  }
+
+  setStatus("Choose where to save the MP4...");
+  const payload = await api(`/api/system/pick-save-video?${query.toString()}`);
+  return payload.path || null;
 }
 
 function styleFromForm() {
@@ -584,9 +906,20 @@ function styleFromForm() {
   };
 }
 
+function previewScaleFactor() {
+  const { width: videoWidth, height: videoHeight } = currentVideoDimensions();
+  const stageWidth = refs.videoStage.clientWidth || videoWidth;
+  const stageHeight = refs.videoStage.clientHeight || videoHeight;
+  const scaleX = stageWidth / Math.max(videoWidth, 1);
+  const scaleY = stageHeight / Math.max(videoHeight, 1);
+  return Math.max(0.01, Math.min(scaleX, scaleY));
+}
+
 function applyPreviewStyle(style) {
-  document.documentElement.style.setProperty("--caption-font", buildFontFamilyValue(style.font_family));
-  document.documentElement.style.setProperty("--caption-size", `${style.font_size}px`);
+  const previewScale = previewScaleFactor();
+  const metrics = activeWordMetrics(style, previewScale);
+  document.documentElement.style.setProperty("--caption-font", buildFontFamilyValue(style.font_family, style));
+  document.documentElement.style.setProperty("--caption-size", `${Math.max(style.font_size * previewScale, 8)}px`);
   document.documentElement.style.setProperty("--caption-color", style.text_color);
   document.documentElement.style.setProperty("--caption-active", style.active_color);
   document.documentElement.style.setProperty("--caption-future", style.future_color);
@@ -596,8 +929,34 @@ function applyPreviewStyle(style) {
   document.documentElement.style.setProperty("--caption-width", `${style.box_width_pct}%`);
   document.documentElement.style.setProperty("--caption-left", `${style.anchor_x_pct}%`);
   document.documentElement.style.setProperty("--caption-top", `${style.anchor_y_pct}%`);
+  document.documentElement.style.setProperty("--caption-word-gap", `${metrics.wordGap}px`);
+  document.documentElement.style.setProperty("--caption-line-gap", `${metrics.lineGap}px`);
+  document.documentElement.style.setProperty("--caption-active-pad-x", `${metrics.padX}px`);
+  document.documentElement.style.setProperty("--caption-active-pad-y", `${metrics.padY}px`);
+  document.documentElement.style.setProperty("--caption-active-radius", `${metrics.radius}px`);
   updateFutureOpacityLabel(style.future_opacity);
   updateShadowOpacityLabel(style.shadow_opacity);
+}
+
+function setExportProgress(stateName, message = "") {
+  if (!refs.exportProgress || !refs.exportProgressLabel || !refs.burnVideoButton) {
+    return;
+  }
+
+  if (stateName === "idle") {
+    refs.exportProgress.hidden = true;
+    refs.exportProgress.dataset.state = "idle";
+    refs.exportProgressLabel.textContent = "";
+    refs.burnVideoButton.disabled = false;
+    refs.burnVideoButton.textContent = "Export MP4";
+    return;
+  }
+
+  refs.exportProgress.hidden = false;
+  refs.exportProgress.dataset.state = stateName;
+  refs.exportProgressLabel.textContent = message;
+  refs.burnVideoButton.disabled = stateName === "running";
+  refs.burnVideoButton.textContent = stateName === "running" ? "Exporting MP4..." : "Export MP4";
 }
 
 function populateStyleForm(style) {
@@ -681,12 +1040,14 @@ function renderProjectMeta() {
       </article>
     `;
     refs.timelineMeta.textContent = "No caption chunks yet.";
+    refs.timelineRange.textContent = "";
     return;
   }
 
   refs.projectTitle.textContent = state.project.title;
   refs.projectMeta.textContent = `${state.project.language.toUpperCase()} transcript · ${state.project.segments.length} segments · ${formatTime(state.project.duration)}`;
   const wordCount = state.project.segments.reduce((sum, segment) => sum + segment.words.length, 0);
+  const captionChunks = currentCaptionChunks();
   refs.heroMetrics.innerHTML = `
     <article class="metric-card">
       <span class="metric-label">Duration</span>
@@ -698,10 +1059,10 @@ function renderProjectMeta() {
     </article>
     <article class="metric-card">
       <span class="metric-label">Words / Cues</span>
-      <strong>${wordCount} / ${state.project.caption_chunks.length}</strong>
+      <strong>${wordCount} / ${captionChunks.length}</strong>
     </article>
   `;
-  refs.timelineMeta.textContent = `${state.project.caption_chunks.length} caption cues generated from timed words.`;
+  refs.timelineMeta.textContent = `Windowed cue view for ${captionChunks.length} caption chunks.`;
 }
 
 function applyStylePatch(patch, render = true) {
@@ -736,6 +1097,8 @@ function applyStylePatch(patch, render = true) {
   if (render) {
     renderCaptionOverlay();
   }
+  schedulePreviewLayoutRefresh(style);
+  schedulePreviewFrame(style);
 }
 
 function currentVideoDimensions() {
@@ -764,6 +1127,8 @@ function updateVideoStageSize() {
 
   refs.videoStage.style.width = `${Math.round(stageWidth)}px`;
   refs.videoStage.style.height = `${Math.round(stageHeight)}px`;
+  applyPreviewStyle(styleFromForm());
+  renderCaptionOverlay();
 }
 
 function seekTo(seconds) {
@@ -828,6 +1193,8 @@ async function saveSegment(segmentId, text) {
   });
 
   state.project = project;
+  clearPreviewLayoutData();
+  await refreshPreviewLayout(project.caption_style, { render: false });
   populateStyleForm(project.caption_style);
   renderProjectMeta();
   renderProjects();
@@ -930,31 +1297,72 @@ function renderTranscript() {
 }
 
 function renderTimeline() {
-  if (!state.project || !state.project.caption_chunks.length) {
+  const chunks = currentCaptionChunks();
+  if (!state.project || !chunks.length) {
     refs.captionTimeline.innerHTML = '<p class="muted">Caption chunks will appear here after transcription.</p>';
+    refs.timelineRange.textContent = "";
+    refs.timelinePrevButton.disabled = true;
+    refs.timelineFocusButton.disabled = true;
+    refs.timelineNextButton.disabled = true;
     return;
   }
 
+  const total = chunks.length;
+  const maxStart = Math.max(total - state.timelineWindowSize, 0);
+  const activeIndex = activeChunkIndex();
+  let start = clamp(state.timelineWindowStart, 0, maxStart);
+
+  if (state.timelineFollowCurrent && activeIndex >= 0) {
+    start = clamp(activeIndex - Math.floor(state.timelineWindowSize / 2), 0, maxStart);
+    state.timelineWindowStart = start;
+  }
+
+  const end = Math.min(start + state.timelineWindowSize, total);
+  const visibleChunks = chunks.slice(start, end);
+  refs.timelineRange.textContent = `${start + 1}-${end} of ${total}`;
+  refs.timelinePrevButton.disabled = start <= 0;
+  refs.timelineFocusButton.disabled = activeIndex < 0;
+  refs.timelineFocusButton.classList.toggle("is-active", state.timelineFollowCurrent);
+  refs.timelineNextButton.disabled = end >= total;
   refs.captionTimeline.innerHTML = "";
-  state.project.caption_chunks.forEach((chunk) => {
+  visibleChunks.forEach((chunk, visibleIndex) => {
+    const chunkIndex = start + visibleIndex;
     const button = document.createElement("button");
     button.type = "button";
     button.className = "timeline-cue";
+    if (chunkIndex === activeIndex) {
+      button.classList.add("active");
+    }
+    button.dataset.index = String(chunkIndex);
     button.dataset.start = String(chunk.start);
     button.dataset.end = String(chunk.end);
-    button.textContent = chunk.text;
+    button.innerHTML = `
+      <span class="timeline-cue-time">${formatTime(chunk.start)} - ${formatTime(chunk.end)}</span>
+      <span class="timeline-cue-text">${chunk.text}</span>
+    `;
     button.addEventListener("click", () => seekTo(chunk.start));
     refs.captionTimeline.append(button);
   });
 }
 
 function activeChunk() {
-  if (!state.project) {
+  const chunks = currentCaptionChunks();
+  if (!state.project || !chunks.length) {
     return null;
   }
 
   const time = refs.videoPlayer.currentTime || 0;
-  return state.project.caption_chunks.find((chunk) => time >= chunk.start && time <= chunk.end) || null;
+  return chunks.find((chunk) => time >= chunk.start && time <= chunk.end) || null;
+}
+
+function activeChunkIndex() {
+  const chunks = currentCaptionChunks();
+  if (!state.project || !chunks.length) {
+    return -1;
+  }
+
+  const time = refs.videoPlayer.currentTime || 0;
+  return chunks.findIndex((chunk) => time >= chunk.start && time <= chunk.end);
 }
 
 function activeWordIndex(chunk) {
@@ -996,6 +1404,8 @@ function startCaptionDrag(event) {
     anchorY: Number(style.anchor_y_pct),
     stageRect,
   };
+  refs.captionPreviewFrame.classList.remove("active");
+  state.previewFrameActive = false;
   renderCaptionOverlay();
 }
 
@@ -1056,19 +1466,34 @@ function createAlignmentGuides() {
 function renderCaptionOverlay() {
   if (!state.project) {
     refs.captionOverlay.innerHTML = "";
+    hidePreviewFrame();
     return;
   }
 
   const chunk = activeChunk();
   if (!chunk) {
     refs.captionOverlay.innerHTML = "";
+    hidePreviewFrame();
     return;
   }
 
   const style = styleFromForm();
   const shadow = resolveShadowSettings(style);
+  const previewScale = previewScaleFactor();
+  const scaledOutlineSize = Math.max(Number(style.outline_size) * previewScale, 0);
+  const scaledShadow = {
+    x: shadow.x * previewScale,
+    y: shadow.y * previewScale,
+    blur: shadow.blur * previewScale,
+  };
   const currentIndex = activeWordIndex(chunk);
   const lineGroups = layoutCaptionLines(chunk.words, style);
+  const chunkLayout = state.previewLayouts?.[chunk.id];
+  const hasPositionedLayout =
+    chunkLayout &&
+    Array.isArray(chunkLayout.words) &&
+    chunkLayout.words.length === chunk.words.length;
+  const { width: videoWidth, height: videoHeight } = currentVideoDimensions();
   const frame = document.createElement("div");
   frame.className = "caption-frame";
   if (state.overlaySelected) {
@@ -1077,9 +1502,10 @@ function renderCaptionOverlay() {
   if (state.dragState) {
     frame.classList.add("is-dragging");
   }
-  frame.style.fontWeight = style.bold ? "800" : "500";
+  frame.style.fontWeight = style.bold ? "700" : "400";
   frame.style.fontStyle = style.italic ? "italic" : "normal";
-  frame.style.fontFamily = buildFontFamilyValue(style.font_family);
+  frame.style.fontFamily = buildFontFamilyValue(style.font_family, style);
+  frame.style.fontSynthesis = "none";
   frame.style.textTransform = style.uppercase ? "uppercase" : "none";
   frame.style.width = `${style.box_width_pct}%`;
   frame.style.left = `${style.anchor_x_pct}%`;
@@ -1087,6 +1513,7 @@ function renderCaptionOverlay() {
   frame.style.color = style.text_color;
   frame.style.webkitTextStroke = "0 transparent";
   frame.style.textShadow = "none";
+  frame.style.lineHeight = "1.03";
   frame.addEventListener("pointerdown", startCaptionDrag);
   frame.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -1096,45 +1523,105 @@ function renderCaptionOverlay() {
     }
   });
 
-  lineGroups.forEach((group) => {
-    const line = document.createElement("span");
-    line.className = "caption-line";
+  if (hasPositionedLayout) {
+    const words = chunkLayout.words;
+    const minLeft = Math.min(...words.map((word) => Number(word.left)));
+    const minTop = Math.min(...words.map((word) => Number(word.top)));
+    const maxRight = Math.max(...words.map((word) => Number(word.left) + Number(word.width)));
+    const maxBottom = Math.max(...words.map((word) => Number(word.top) + Number(word.height)));
+    const boxWidthVideo = Math.max(1, maxRight - minLeft);
+    const boxHeightVideo = Math.max(1, maxBottom - minTop);
+    const boxCenterXVideo = minLeft + boxWidthVideo / 2;
+    const boxCenterYVideo = minTop + boxHeightVideo / 2;
+    const metrics = chunkLayout.metrics || {};
 
-    group.forEach((wordIndex) => {
-      const word = chunk.words[wordIndex];
+    frame.style.width = `${boxWidthVideo * previewScale}px`;
+    frame.style.height = `${boxHeightVideo * previewScale}px`;
+    frame.style.left = `${(boxCenterXVideo / Math.max(videoWidth, 1)) * 100}%`;
+    frame.style.top = `${(boxCenterYVideo / Math.max(videoHeight, 1)) * 100}%`;
+    frame.style.padding = "0";
+    frame.style.display = "block";
+    frame.style.setProperty("--caption-active-pad-x", `${(Number(metrics.pad_x) || 0) * previewScale}px`);
+    frame.style.setProperty("--caption-active-pad-y", `${(Number(metrics.pad_y) || 0) * previewScale}px`);
+    frame.style.setProperty("--caption-active-radius", `${(Number(metrics.radius) || 0) * previewScale}px`);
+
+    words.forEach((word) => {
+      const wordIndex = Number(word.index);
       const wordSpan = document.createElement("span");
       wordSpan.className = "caption-word";
-      wordSpan.style.textShadow = buildPreviewTextShadow(
-        style.outline_size,
-        style.outline_color,
-        shadow.x,
-        shadow.y,
-        shadow.blur,
+      wordSpan.style.position = "absolute";
+      wordSpan.style.left = `${(Number(word.center_x) - minLeft) * previewScale}px`;
+      wordSpan.style.top = `${(Number(word.center_y) - minTop) * previewScale}px`;
+      wordSpan.style.transform = "translate(-50%, -50%)";
+      wordSpan.style.webkitTextStroke = `${scaledOutlineSize}px ${style.outline_color}`;
+      wordSpan.style.paintOrder = "stroke fill";
+      wordSpan.style.textShadow = buildPreviewDropShadow(
+        scaledShadow.x,
+        scaledShadow.y,
+        scaledShadow.blur,
         shadow.color,
         shadow.opacity / 100,
       );
       if (wordIndex === currentIndex) {
         wordSpan.classList.add("active");
+        wordSpan.style.webkitTextStroke = "0 transparent";
         wordSpan.style.textShadow = "none";
       } else if (wordIndex > currentIndex) {
         wordSpan.classList.add("future");
         wordSpan.style.color = hexToRgba(style.future_color, style.future_opacity);
-        wordSpan.style.textShadow = buildPreviewTextShadow(
-          style.outline_size,
-          hexToRgba(style.outline_color, style.future_opacity),
-          shadow.x,
-          shadow.y,
-          shadow.blur,
+        wordSpan.style.webkitTextStroke = `${scaledOutlineSize}px ${hexToRgba(style.outline_color, style.future_opacity)}`;
+        wordSpan.style.textShadow = buildPreviewDropShadow(
+          scaledShadow.x,
+          scaledShadow.y,
+          scaledShadow.blur,
           shadow.color,
           (shadow.opacity / 100) * (Number(style.future_opacity) / 100),
         );
       }
-      wordSpan.textContent = style.uppercase ? word.text.toUpperCase() : word.text;
-      line.append(wordSpan);
+      wordSpan.textContent = style.uppercase ? String(word.token || "").toUpperCase() : String(word.token || "");
+      frame.append(wordSpan);
     });
+  } else {
+    lineGroups.forEach((group) => {
+      const line = document.createElement("span");
+      line.className = "caption-line";
 
-    frame.append(line);
-  });
+      group.forEach((wordIndex) => {
+        const word = chunk.words[wordIndex];
+        const wordSpan = document.createElement("span");
+        wordSpan.className = "caption-word";
+        wordSpan.style.webkitTextStroke = `${scaledOutlineSize}px ${style.outline_color}`;
+        wordSpan.style.paintOrder = "stroke fill";
+        wordSpan.style.textShadow = buildPreviewDropShadow(
+          scaledShadow.x,
+          scaledShadow.y,
+          scaledShadow.blur,
+          shadow.color,
+          shadow.opacity / 100,
+        );
+        if (wordIndex === currentIndex) {
+          wordSpan.classList.add("active");
+          wordSpan.style.webkitTextStroke = "0 transparent";
+          wordSpan.style.textShadow = "none";
+        } else if (wordIndex > currentIndex) {
+          wordSpan.classList.add("future");
+          wordSpan.style.color = hexToRgba(style.future_color, style.future_opacity);
+          wordSpan.style.webkitTextStroke = `${scaledOutlineSize}px ${hexToRgba(style.outline_color, style.future_opacity)}`;
+          wordSpan.style.textShadow = buildPreviewDropShadow(
+            scaledShadow.x,
+            scaledShadow.y,
+            scaledShadow.blur,
+            shadow.color,
+            (shadow.opacity / 100) * (Number(style.future_opacity) / 100),
+          );
+        }
+        wordSpan.textContent = style.uppercase ? word.text.toUpperCase() : word.text;
+        line.append(wordSpan);
+      });
+
+      frame.append(line);
+    });
+  }
 
   if (state.overlaySelected) {
     frame.append(createCaptionToolbar(style));
@@ -1150,6 +1637,7 @@ function renderCaptionOverlay() {
 
 function updatePlaybackUI() {
   const time = refs.videoPlayer.currentTime || 0;
+  const activeIndex = activeChunkIndex();
 
   refs.transcriptContainer.querySelectorAll(".segment-card").forEach((card) => {
     const start = Number(card.dataset.segmentStart);
@@ -1172,12 +1660,18 @@ function updatePlaybackUI() {
   });
 
   refs.captionTimeline.querySelectorAll(".timeline-cue").forEach((cue) => {
-    const start = Number(cue.dataset.start);
-    const end = Number(cue.dataset.end);
-    cue.classList.toggle("active", time >= start && time <= end);
+    cue.classList.toggle("active", Number(cue.dataset.index) === activeIndex);
   });
 
+  if (activeIndex !== state.lastTimelineActiveIndex) {
+    state.lastTimelineActiveIndex = activeIndex;
+    if (state.timelineFollowCurrent) {
+      renderTimeline();
+    }
+  }
+
   renderCaptionOverlay();
+  schedulePreviewFrame(styleFromForm());
 }
 
 function handlePointerMove(event) {
@@ -1231,13 +1725,22 @@ function handlePointerUp() {
     y: null,
   };
   renderCaptionOverlay();
+  schedulePreviewFrame(styleFromForm());
 }
 
 function renderExportLinks(payload) {
   const entries = Object.entries(payload);
   refs.exportLinks.classList.remove("muted");
   refs.exportLinks.innerHTML = entries
-    .map(([key, value]) => `<a href="${value}" target="_blank" rel="noreferrer">${key}</a>`)
+    .map(([key, value]) => {
+      if (!value) {
+        return "";
+      }
+      if (String(value).startsWith("/")) {
+        return `<a href="${value}" target="_blank" rel="noreferrer">${key}</a>`;
+      }
+      return `<span class="export-path"><strong>${key}</strong>: ${value}</span>`;
+    })
     .join("");
 }
 
@@ -1250,8 +1753,12 @@ async function loadProject(projectId) {
   setStatus("Loading project...");
   const project = await api(`/api/projects/${projectId}`);
   state.project = project;
+  clearPreviewLayoutData();
   state.overlaySelected = false;
   state.dragState = null;
+  state.timelineWindowStart = 0;
+  state.timelineFollowCurrent = true;
+  state.lastTimelineActiveIndex = -1;
   state.snapGuides = {
     x: null,
     y: null,
@@ -1259,39 +1766,18 @@ async function loadProject(projectId) {
   refs.videoPlayer.src = `/api/projects/${projectId}/video?ts=${Date.now()}`;
   refs.exportLinks.classList.add("muted");
   refs.exportLinks.textContent = "No exports yet.";
+  setExportProgress("idle");
   populateStyleForm(project.caption_style);
+  await refreshPreviewLayout(project.caption_style, { render: false });
   updateVideoStageSize();
   renderProjects();
   renderProjectMeta();
   renderTranscript();
   renderTimeline();
   renderCaptionOverlay();
+  updateVideoExportHint();
+  schedulePreviewFrame(project.caption_style);
   setStatus("Project loaded");
-}
-
-async function importFromPath(event) {
-  event.preventDefault();
-  setStatus("Transcribing video...");
-
-  try {
-    const payload = {
-      video_path: refs.videoPathInput.value,
-      title: refs.titleInput.value || null,
-    };
-    const project = await api("/api/projects/import-path", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-    });
-    await refreshProjects();
-    state.project = project;
-    await loadProject(project.id);
-  } catch (error) {
-    setStatus("Import failed");
-    alert(error.message);
-  }
 }
 
 async function importFromFile(event) {
@@ -1315,6 +1801,8 @@ async function importFromFile(event) {
       throw new Error(payload.detail || "Upload failed.");
     }
     const project = await response.json();
+    refs.fileImportForm.reset();
+    syncVideoFileSelection();
     await refreshProjects();
     state.project = project;
     await loadProject(project.id);
@@ -1341,6 +1829,8 @@ async function saveStyle() {
       }),
     });
     state.project = project;
+    clearPreviewLayoutData();
+    await refreshPreviewLayout(project.caption_style, { render: false });
     renderProjectMeta();
     renderTranscript();
     renderTimeline();
@@ -1376,25 +1866,121 @@ async function burnVideo() {
   }
 
   try {
+    const savePath = await pickVideoSavePath();
+    if (!savePath) {
+      setStatus("MP4 export canceled");
+      setExportProgress("idle");
+      return;
+    }
+
     setStatus("Burning captions...");
+    setExportProgress("running", "Burning captions into the final MP4...");
     const payload = await api(`/api/projects/${state.project.id}/exports/video`, {
       method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        preset: refs.videoExportPreset.value,
+        output_path: savePath,
+        caption_style: styleFromForm(),
+      }),
     });
     renderExportLinks(payload);
     setStatus("Burned video ready");
+    setExportProgress("success", "MP4 export finished.");
   } catch (error) {
     setStatus("Burn failed");
+    setExportProgress("error", "MP4 export failed.");
     alert(error.message);
   }
 }
 
+function shiftTimelineWindow(direction) {
+  if (!state.project?.caption_chunks?.length) {
+    return;
+  }
+
+  const maxStart = Math.max(state.project.caption_chunks.length - state.timelineWindowSize, 0);
+  state.timelineFollowCurrent = false;
+  state.timelineWindowStart = clamp(
+    state.timelineWindowStart + direction * state.timelineWindowSize,
+    0,
+    maxStart,
+  );
+  renderTimeline();
+  updatePlaybackUI();
+}
+
+function focusTimelineOnCurrent() {
+  state.timelineFollowCurrent = true;
+  renderTimeline();
+  updatePlaybackUI();
+}
+
+function isTypingTarget(target) {
+  if (!target) {
+    return false;
+  }
+
+  if (target.closest("textarea")) {
+    return true;
+  }
+
+  if (target.closest('input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"])')) {
+    return true;
+  }
+
+  if (target.closest("select")) {
+    return true;
+  }
+
+  return Boolean(target.closest('[contenteditable="true"]'));
+}
+
+function toggleVideoPlayback() {
+  if (!state.project || !refs.videoPlayer.src) {
+    return;
+  }
+
+  if (refs.videoPlayer.paused) {
+    void refs.videoPlayer.play();
+    return;
+  }
+
+  refs.videoPlayer.pause();
+}
+
+function applyDebugSeek() {
+  const debugTime = Number(debugParams.get("debug_time"));
+  if (!Number.isFinite(debugTime) || debugTime < 0 || !refs.videoPlayer.src) {
+    return;
+  }
+
+  const seekVideo = () => {
+    refs.videoPlayer.pause();
+    refs.videoPlayer.currentTime = debugTime;
+    updatePlaybackUI();
+  };
+
+  if (refs.videoPlayer.readyState >= 1) {
+    seekVideo();
+    return;
+  }
+
+  refs.videoPlayer.addEventListener("loadedmetadata", seekVideo, { once: true });
+}
+
 async function boot() {
-  refs.pathImportForm.addEventListener("submit", importFromPath);
   refs.fileImportForm.addEventListener("submit", importFromFile);
+  refs.videoFileInput.addEventListener("change", syncVideoFileSelection);
   refs.saveStyleButton.addEventListener("click", saveStyle);
   refs.loadFontsButton.addEventListener("click", loadSystemFonts);
   refs.exportCaptionsButton.addEventListener("click", exportCaptions);
   refs.burnVideoButton.addEventListener("click", burnVideo);
+  refs.timelinePrevButton.addEventListener("click", () => shiftTimelineWindow(-1));
+  refs.timelineFocusButton.addEventListener("click", focusTimelineOnCurrent);
+  refs.timelineNextButton.addEventListener("click", () => shiftTimelineWindow(1));
   refs.refreshProjectsButton.addEventListener("click", refreshProjects);
   refs.jumpCurrentButton.addEventListener("click", () => {
     const activeCard = refs.transcriptContainer.querySelector(".segment-card.active-segment");
@@ -1405,13 +1991,22 @@ async function boot() {
   refs.transcriptSearch.addEventListener("input", filterTranscript);
   refs.videoPlayer.addEventListener("loadedmetadata", updateVideoStageSize);
   refs.videoPlayer.addEventListener("timeupdate", updatePlaybackUI);
-  refs.videoPlayer.addEventListener("seeked", updatePlaybackUI);
+  refs.videoPlayer.addEventListener("seeked", () => {
+    updatePlaybackUI();
+    schedulePreviewFrame(styleFromForm(), 50);
+  });
+  refs.videoPlayer.addEventListener("pause", () => {
+    schedulePreviewFrame(styleFromForm(), 50);
+  });
   refs.styleForm.elements.position.addEventListener("change", () => {
     const position = refs.styleForm.elements.position.value;
     applyStylePatch({ position, anchor_y_pct: positionToAnchorY(position) });
   });
   refs.fontFamilyTrigger.addEventListener("click", () => {
     toggleFontPicker();
+  });
+  refs.videoExportPresetTrigger.addEventListener("click", () => {
+    toggleVideoExportPresetPicker();
   });
   refs.styleForm.addEventListener("input", () => {
     const style = styleFromForm();
@@ -1420,6 +2015,8 @@ async function boot() {
     syncAllHexInputs();
     applyPreviewStyle(style);
     renderCaptionOverlay();
+    schedulePreviewLayoutRefresh(style);
+    schedulePreviewFrame(style);
   });
   refs.colorHexInputs.forEach((hexInput) => {
     const colorInput = document.getElementById(hexInput.dataset.colorTarget);
@@ -1447,8 +2044,11 @@ async function boot() {
       syncHexInputFromColorInput(colorInput, hexInput);
     });
   });
+  syncVideoFileSelection();
   syncAllHexInputs();
   bindFontPickerOptions();
+  bindVideoExportPresetOptions();
+  syncVideoExportPreset(refs.videoExportPreset.value || "source_max");
   window.addEventListener("resize", updateVideoStageSize);
   window.addEventListener("pointermove", handlePointerMove);
   window.addEventListener("pointerup", handlePointerUp);
@@ -1460,8 +2060,26 @@ async function boot() {
     if (refs.fontFamilyPicker && !refs.fontFamilyPicker.contains(event.target)) {
       toggleFontPicker(false);
     }
+    if (refs.videoExportPresetPicker && !refs.videoExportPresetPicker.contains(event.target)) {
+      toggleVideoExportPresetPicker(false);
+    }
   });
-  document.addEventListener("keydown", handleFontPickerTypeahead);
+  document.addEventListener("keydown", (event) => {
+    const handledByFontPicker = handleFontPickerTypeahead(event);
+    if (handledByFontPicker) {
+      return;
+    }
+
+    const handledByExportPreset = handleVideoExportPresetTypeahead(event);
+    if (handledByExportPreset) {
+      return;
+    }
+
+    if ((event.code === "Space" || event.key === " ") && !isTypingTarget(event.target)) {
+      event.preventDefault();
+      toggleVideoPlayback();
+    }
+  });
   refs.presetButtons.forEach((button) => {
     button.addEventListener("click", async () => {
       const preset = stylePresets[button.dataset.preset];
@@ -1478,8 +2096,13 @@ async function boot() {
   });
 
   await refreshProjects();
-  if (state.projects[0]) {
-    await loadProject(state.projects[0].id);
+  const debugProjectId = debugParams.get("project_id");
+  const initialProject =
+    (debugProjectId && state.projects.find((project) => project.id === debugProjectId)) ||
+    state.projects[0];
+  if (initialProject) {
+    await loadProject(initialProject.id);
+    applyDebugSeek();
   }
 }
 
