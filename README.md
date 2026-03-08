@@ -25,11 +25,30 @@ This prototype keeps that architecture, but shifts the output target from `plain
 - `app/alignment.py`
   Keeps transcript edits synced to the original audio timeline by preserving timings for matching words and interpolating only the changed spans.
 - `app/captions.py`
-  Groups timed words into caption chunks, writes `SRT`, writes word-highlighted `ASS`, and burns the captions into video through `ffmpeg`.
+  Groups timed words into caption chunks, writes `SRT` and `ASS` files, and renders captions using **Pillow** (PIL). The same Pillow/FreeType rendering engine is used for both the live preview and the burned-in export, guaranteeing pixel-identical output.
 - `app/main.py`
   Exposes a small FastAPI app for importing, editing, previewing, and exporting.
 - `app/static/`
   Browser UI with a live caption overlay preview and click-to-seek transcript words.
+
+### Caption Rendering Pipeline
+
+The app uses a **single rendering engine** (Pillow/FreeType) for all caption visuals:
+
+- **During playback**: The browser requests Pillow-rendered transparent PNG frames from the server on each `timeupdate` event (~150ms debounce). These are displayed as an `<img>` overlay on the video. The CSS overlay layer remains in the DOM for drag/toolbar interactions but its text is always invisible.
+- **When paused**: Same Pillow-rendered PNG frames (faster 50ms debounce).
+- **Export**: Same Pillow renderer produces RGBA frames that are piped to FFmpeg's `overlay` filter for compositing onto the source video.
+
+This eliminates visual differences between preview and export. A server-side cache keyed by `(chunk_id, active_word_index, style)` ensures that frames within the same word are returned instantly.
+
+Key rendering details:
+- `render_caption_frame_pil()` — Renders captions using `ImageDraw.text()` with `stroke_width` for outlines, `rounded_rectangle` for the active word highlight box, and `GaussianBlur` on a separate layer for shadows.
+- `layout_positioned_words()` — Computes per-word positions using the font's actual space width (`font.getlength(" ")`) for natural word spacing.
+- `burn_captions()` — Pipes Pillow RGBA frames to FFmpeg stdin with a background thread draining stderr to prevent pipe deadlock.
+
+### Font Resolution
+
+Fonts are resolved from the Windows font registry by family name. The `_is_family_match()` function prevents false matches against sub-families (e.g., "Roboto Condensed" won't match a query for "Roboto"). Bold/italic variants are selected via font flags, not registry display names.
 
 ## Important Limitation
 
@@ -54,7 +73,7 @@ That is the step that closes the gap between this prototype and a more productio
 
 ## Running It
 
-Use the project virtual environment interpreter:
+Double-click `start_server.bat`, or run manually:
 
 ```powershell
 .\.venv\Scripts\python.exe run.py
@@ -72,7 +91,7 @@ http://127.0.0.1:8008
 2. Wait for transcription to finish.
 3. Click words in the transcript to seek the video.
 4. Edit a segment and save it.
-5. Adjust the caption style.
+5. Adjust the caption style (font, colors, outline, shadow, position).
 6. Export `ASS + SRT` or burn captions into a new `MP4`.
 
 ## Tests
