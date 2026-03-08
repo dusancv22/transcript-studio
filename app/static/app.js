@@ -1097,8 +1097,11 @@ function applyStylePatch(patch, render = true) {
   if (render) {
     renderCaptionOverlay();
   }
-  schedulePreviewLayoutRefresh(style);
-  schedulePreviewFrame(style);
+  // Skip expensive server calls during drag — defer to pointerup
+  if (!state.dragState) {
+    schedulePreviewLayoutRefresh(style);
+    schedulePreviewFrame(style);
+  }
 }
 
 function currentVideoDimensions() {
@@ -1397,16 +1400,20 @@ function startCaptionDrag(event) {
   state.overlaySelected = true;
   const style = styleFromForm();
   const stageRect = refs.videoStage.getBoundingClientRect();
+  const captionFrame = refs.captionOverlay.querySelector(".caption-frame");
   state.dragState = {
     startX: event.clientX,
     startY: event.clientY,
     anchorX: Number(style.anchor_x_pct),
     anchorY: Number(style.anchor_y_pct),
     stageRect,
+    captionFrame,
+    halfWidthPct: Number(style.box_width_pct) / 2,
+    paddingPctY: (Number(style.padding_v) / Math.max(stageRect.height, 1)) * 100,
   };
   refs.captionPreviewFrame.classList.remove("active");
+  refs.captionOverlay.classList.add("drag-active");
   state.previewFrameActive = false;
-  renderCaptionOverlay();
 }
 
 function makeToolbarButton(label, onClick) {
@@ -1679,39 +1686,49 @@ function handlePointerMove(event) {
     return;
   }
 
-  const { stageRect, startX, startY, anchorX, anchorY } = state.dragState;
-  const currentStyle = styleFromForm();
-  const halfWidthPct = Number(currentStyle.box_width_pct) / 2;
-  const paddingPctY = (Number(currentStyle.padding_v) / Math.max(stageRect.height, 1)) * 100;
+  const { stageRect, startX, startY, anchorX, anchorY, captionFrame, halfWidthPct, paddingPctY } = state.dragState;
   const snapThreshold = 2;
   const snapAnchorsY = [18, 50, 86];
+
   let nextX = clamp(anchorX + ((event.clientX - startX) / stageRect.width) * 100, halfWidthPct, 100 - halfWidthPct);
   let nextY = clamp(anchorY + ((event.clientY - startY) / stageRect.height) * 100, paddingPctY, 100 - paddingPctY);
 
-  state.snapGuides = {
-    x: null,
-    y: null,
-  };
+  state.snapGuides = { x: null, y: null };
 
   if (Math.abs(nextX - 50) <= snapThreshold) {
     nextX = 50;
     state.snapGuides.x = 50;
   }
 
-  const snappedY = snapAnchorsY.find((value) => Math.abs(nextY - value) <= snapThreshold);
+  const snappedY = snapAnchorsY.find((v) => Math.abs(nextY - v) <= snapThreshold);
   if (snappedY !== undefined) {
     nextY = snappedY;
     state.snapGuides.y = snappedY;
   }
 
-  applyStylePatch(
-    {
-      anchor_x_pct: nextX.toFixed(1),
-      anchor_y_pct: nextY.toFixed(1),
-      position: anchorYToPosition(nextY),
-    },
-    true,
-  );
+  // Store computed position for pointerup
+  state.dragState.currentX = nextX;
+  state.dragState.currentY = nextY;
+
+  // Move caption via CSS transform — no DOM rebuild, GPU-accelerated
+  if (captionFrame) {
+    const offsetXpx = (nextX - anchorX) / 100 * stageRect.width;
+    const offsetYpx = (nextY - anchorY) / 100 * stageRect.height;
+    captionFrame.style.transform = `translate(-50%, -50%) translate(${offsetXpx}px, ${offsetYpx}px)`;
+  }
+
+  // Update snap guide visibility directly (no DOM rebuild)
+  const guideLayer = refs.captionOverlay.querySelector(".alignment-guide-layer");
+  if (guideLayer) {
+    guideLayer.querySelectorAll(".alignment-guide").forEach((el) => {
+      const isVertical = el.classList.contains("vertical");
+      const guideValue = parseFloat(isVertical ? el.style.left : el.style.top);
+      const isActive = isVertical
+        ? state.snapGuides.x === guideValue
+        : state.snapGuides.y === guideValue;
+      el.classList.toggle("active", isActive);
+    });
+  }
 }
 
 function handlePointerUp() {
@@ -1719,13 +1736,18 @@ function handlePointerUp() {
     return;
   }
 
+  const finalX = state.dragState.currentX ?? state.dragState.anchorX;
+  const finalY = state.dragState.currentY ?? state.dragState.anchorY;
   state.dragState = null;
-  state.snapGuides = {
-    x: null,
-    y: null,
-  };
-  renderCaptionOverlay();
-  schedulePreviewFrame(styleFromForm());
+  state.snapGuides = { x: null, y: null };
+  refs.captionOverlay.classList.remove("drag-active");
+
+  // Apply final position, rebuild DOM, request server layout + frame
+  applyStylePatch({
+    anchor_x_pct: finalX.toFixed(1),
+    anchor_y_pct: finalY.toFixed(1),
+    position: anchorYToPosition(finalY),
+  });
 }
 
 function renderExportLinks(payload) {

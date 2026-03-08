@@ -550,6 +550,17 @@ label {
 
 .caption-word::before { display: none !important; }
 
+/* During drag, show CSS text so the user can see position feedback. */
+.caption-overlay.drag-active .caption-word {
+  color: inherit !important;
+  -webkit-text-stroke: revert !important;
+  text-shadow: revert !important;
+}
+
+.caption-overlay.drag-active .caption-word::before {
+  display: block !important;
+}
+
 .caption-overlay {
   position: absolute;
   inset: 0;
