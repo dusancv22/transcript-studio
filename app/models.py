@@ -124,6 +124,7 @@ class CaptionExportResponse(BaseModel):
 class VideoExportResponse(BaseModel):
     video_url: str
     local_path: str | None = None
+    download_name: str | None = None
 
 
 class VideoExportRequest(BaseModel):

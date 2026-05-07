@@ -8,6 +8,7 @@ import shutil
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog
+from urllib.parse import quote
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
@@ -22,6 +23,7 @@ from app.captions import (
     burn_captions,
     copy_export_to_output_path,
     export_captions,
+    project_video_export_name,
     render_preview_frame,
 )
 from app.config import DEFAULT_MODEL_PATH, DEFAULT_MODEL_SIZE, PROJECTS_DIR, STATIC_DIR
@@ -45,11 +47,23 @@ logging.basicConfig(level=logging.INFO)
 app = FastAPI(title="Descript Clone Prototype")
 
 
+def no_store_headers() -> dict[str, str]:
+    return {"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"}
+
+
+def export_url(project_id: str, filename: str, version: int | None = None) -> str:
+    encoded_filename = quote(filename)
+    url = f"/api/projects/{project_id}/exports/{encoded_filename}"
+    if version is not None:
+        url = f"{url}?v={version}"
+    return url
+
+
 class NoCacheStaticMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         response = await call_next(request)
         if request.url.path == "/" or request.url.path.startswith("/static"):
-            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            response.headers.update(no_store_headers())
         return response
 
 
@@ -507,8 +521,8 @@ def create_caption_exports(project_id: str) -> CaptionExportResponse:
     project_dir = store.project_dir(project.id)
     srt_path, ass_path = export_captions(project, project_dir)
     return CaptionExportResponse(
-        ass_url=f"/api/projects/{project.id}/exports/{ass_path.name}",
-        srt_url=f"/api/projects/{project.id}/exports/{srt_path.name}",
+        ass_url=export_url(project.id, ass_path.name, ass_path.stat().st_mtime_ns),
+        srt_url=export_url(project.id, srt_path.name, srt_path.stat().st_mtime_ns),
     )
 
 
@@ -525,7 +539,10 @@ def export_transcript_text(project_id: str) -> PlainTextResponse:
     paragraph = " ".join(words)
     return PlainTextResponse(
         paragraph,
-        headers={"Content-Disposition": f'attachment; filename="{project.title or "transcript"}.txt"'},
+        headers={
+            **no_store_headers(),
+            "Content-Disposition": f'attachment; filename="{project.title or "transcript"}.txt"',
+        },
     )
 
 
@@ -561,8 +578,9 @@ def create_burned_video(project_id: str, payload: VideoExportRequest) -> VideoEx
         )
         store.save(project)
     return VideoExportResponse(
-        video_url=f"/api/projects/{project.id}/exports/{output_path.name}",
+        video_url=export_url(project.id, output_path.name, output_path.stat().st_mtime_ns),
         local_path=str(copied_path) if copied_path else None,
+        download_name=project_video_export_name(export_project),
     )
 
 
@@ -572,4 +590,8 @@ def get_export(project_id: str, filename: str) -> FileResponse:
     export_path = store.project_dir(project.id) / "exports" / filename
     if not export_path.exists():
         raise HTTPException(status_code=404, detail="Export not found.")
-    return FileResponse(export_path)
+    return FileResponse(
+        export_path,
+        filename=export_path.name,
+        headers=no_store_headers(),
+    )

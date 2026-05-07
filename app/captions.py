@@ -550,6 +550,11 @@ def sanitized_export_name(output_name: str | None, fallback_name: str) -> str:
     return safe
 
 
+def project_video_export_name(project: TranscriptProject) -> str:
+    source_fallback = f"{Path(project.source_video_name).stem}.mp4"
+    return sanitized_export_name(project.title, source_fallback)
+
+
 def copy_export_to_named_destination(
     source_path: Path,
     output_dir: str | None,
@@ -1172,8 +1177,7 @@ def burn_captions(
     from io import BytesIO
 
     profile = export_profile(preset)
-    preset_suffix = preset if preset != "source_max" else "source"
-    output_path = project_dir / "exports" / f"{Path(project.source_video_name).stem}_captions_{preset_suffix}.mp4"
+    output_path = project_dir / "exports" / project_video_export_name(project)
     source_video = project_dir / project.source_video_path
     relative_video = source_video.relative_to(project_dir).as_posix()
     relative_output = output_path.relative_to(project_dir).as_posix()

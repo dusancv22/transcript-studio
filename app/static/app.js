@@ -1061,7 +1061,7 @@ async function loadSystemFonts() {
 }
 
 async function pickVideoSavePath() {
-  const defaultName = state.project?.preferred_video_export_name || `${state.project?.title || "captioned-video"}.mp4`;
+  const defaultName = `${state.project?.title || "captioned-video"}.mp4`;
   const defaultDir = state.project?.preferred_video_export_dir || "";
   const query = new URLSearchParams();
   if (defaultDir) {
