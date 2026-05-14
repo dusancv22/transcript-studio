@@ -71,7 +71,7 @@
           <section class="panel transcript-panel">
             <div class="panel-heading">
               <h2>Transcript</h2>
-              <p class="muted">Click any word to jump playback. Edit segment text and keep timings attached. Use a new line to force a caption break.</p>
+              <p class="muted">Click any word to jump playback. Edit caption cues while word timings stay attached.</p>
             </div>
             <div class="transcript-toolbar">
               <label class="search-field">
@@ -79,6 +79,9 @@
                 <input id="transcriptSearch" type="search" placeholder="Find a word or phrase" />
               </label>
               <button id="jumpCurrentButton" class="ghost" type="button">Jump To Current</button>
+              <button id="undoCaptionButton" class="ghost" type="button" disabled>Undo</button>
+              <button id="redoCaptionButton" class="ghost" type="button" disabled>Redo</button>
+              <button id="reflowAllButton" class="ghost" type="button">Auto Reflow All</button>
             </div>
             <div id="transcriptContainer" class="transcript-container empty">
               <p>Transcript cards will appear here after import.</p>

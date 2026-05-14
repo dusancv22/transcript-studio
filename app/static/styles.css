@@ -591,6 +591,7 @@ label {
 
 .transcript-toolbar {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   align-items: end;
   margin-top: 8px;
@@ -644,6 +645,8 @@ label {
 
 .segment-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 3px;
 }
 

@@ -17,18 +17,28 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from pydantic import BaseModel
 
 from app.alignment import update_segment_text
+from app.caption_editing import (
+    ensure_word_bank,
+    flatten_chunk_words,
+    reflow_all_captions,
+    save_caption_plan,
+    update_caption_cue_text,
+)
 from app.captions import (
     build_caption_chunks,
     build_chunk_layout_map,
     burn_captions,
     copy_export_to_output_path,
     export_captions,
+    project_caption_chunks,
     project_video_export_name,
     render_preview_frame,
 )
 from app.config import DEFAULT_MODEL_PATH, DEFAULT_MODEL_SIZE, PROJECTS_DIR, STATIC_DIR
 from app.models import (
+    CaptionCueTextUpdateRequest,
     CaptionExportResponse,
+    CaptionPlanUpdateRequest,
     CaptionStyle,
     PathImportRequest,
     StyleUpdateRequest,
@@ -175,6 +185,7 @@ def build_project(video_path: Path, title: str | None = None) -> TranscriptProje
         duration=round(duration, 3),
         video_width=video_width,
         video_height=video_height,
+        word_bank=[word for segment in segments for word in segment.words],
         segments=segments,
     )
     project.caption_chunks = build_caption_chunks(project.segments, project.caption_style)
@@ -411,6 +422,7 @@ async def import_file_stream(video: UploadFile = File(...)) -> StreamingResponse
                 duration=round(duration, 3),
                 video_width=video_width,
                 video_height=video_height,
+                word_bank=[word for segment in segments for word in segment.words],
                 segments=segments,
             )
             project.caption_chunks = build_caption_chunks(
@@ -435,7 +447,8 @@ async def import_file_stream(video: UploadFile = File(...)) -> StreamingResponse
 @app.get("/api/projects/{project_id}")
 def get_project(project_id: str) -> dict:
     try:
-        return store.load(project_id).model_dump(mode="json")
+        project = ensure_word_bank(store.load(project_id))
+        return project.model_dump(mode="json")
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Project not found.") from exc
 
@@ -448,7 +461,7 @@ def get_project_video(project_id: str) -> FileResponse:
 
 @app.put("/api/projects/{project_id}/transcript")
 def update_transcript(project_id: str, payload: TranscriptUpdateRequest) -> dict:
-    project = store.load(project_id)
+    project = ensure_word_bank(store.load(project_id))
     updates = {item.segment_id: item.text for item in payload.updates}
 
     updated_segments = []
@@ -462,6 +475,7 @@ def update_transcript(project_id: str, payload: TranscriptUpdateRequest) -> dict
         update={
             "segments": updated_segments,
             "caption_chunks": build_caption_chunks(updated_segments, project.caption_style),
+            "word_bank": [word for segment in updated_segments for word in segment.words],
             "updated_at": utc_now(),
         }
     )
@@ -469,13 +483,39 @@ def update_transcript(project_id: str, payload: TranscriptUpdateRequest) -> dict
     return project.model_dump(mode="json")
 
 
+@app.put("/api/projects/{project_id}/captions/plan")
+def update_caption_plan(project_id: str, payload: CaptionPlanUpdateRequest) -> dict:
+    project = store.load(project_id)
+    project = save_caption_plan(project, payload.caption_chunks)
+    store.save(project)
+    return project.model_dump(mode="json")
+
+
+@app.put("/api/projects/{project_id}/captions/{chunk_id}/text")
+def update_caption_cue(project_id: str, chunk_id: str, payload: CaptionCueTextUpdateRequest) -> dict:
+    project = store.load(project_id)
+    if not any(chunk.id == chunk_id for chunk in project.caption_chunks):
+        raise HTTPException(status_code=404, detail="Caption cue not found")
+    project = update_caption_cue_text(project, chunk_id, payload.text)
+    store.save(project)
+    return project.model_dump(mode="json")
+
+
+@app.post("/api/projects/{project_id}/captions/reflow")
+def reflow_caption_plan(project_id: str) -> dict:
+    project = reflow_all_captions(store.load(project_id))
+    store.save(project)
+    return project.model_dump(mode="json")
+
+
 @app.put("/api/projects/{project_id}/style")
 def update_style(project_id: str, payload: StyleUpdateRequest) -> dict:
     project = store.load(project_id)
+    caption_chunks = project_caption_chunks(project, payload.caption_style)
     project = project.model_copy(
         update={
             "caption_style": payload.caption_style,
-            "caption_chunks": build_caption_chunks(project.segments, payload.caption_style),
+            "caption_chunks": caption_chunks,
             "updated_at": utc_now(),
         }
     )
@@ -486,7 +526,7 @@ def update_style(project_id: str, payload: StyleUpdateRequest) -> dict:
 @app.post("/api/projects/{project_id}/preview-layout")
 def preview_layout(project_id: str, payload: StyleUpdateRequest) -> dict:
     project = store.load(project_id)
-    chunks = build_caption_chunks(project.segments, payload.caption_style)
+    chunks = project_caption_chunks(project, payload.caption_style)
     layouts = build_chunk_layout_map(chunks, payload.caption_style, project.video_width, project.video_height)
     return {
         "caption_chunks": [chunk.model_dump(mode="json") for chunk in chunks],
@@ -530,13 +570,8 @@ def create_caption_exports(project_id: str) -> CaptionExportResponse:
 def export_transcript_text(project_id: str) -> PlainTextResponse:
     """Export the full transcript as a plain-text paragraph."""
     project = store.load(project_id)
-    words = []
-    for segment in project.segments:
-        # Use the segment's edited text (may contain line breaks from editing)
-        text = segment.text.replace("\n", " ").strip()
-        if text:
-            words.append(text)
-    paragraph = " ".join(words)
+    chunks = project_caption_chunks(project, project.caption_style)
+    paragraph = " ".join(word.text for word in flatten_chunk_words(chunks) if word.text.strip())
     return PlainTextResponse(
         paragraph,
         headers={
@@ -554,7 +589,7 @@ def create_burned_video(project_id: str, payload: VideoExportRequest) -> VideoEx
     export_project = project.model_copy(
         update={
             "caption_style": export_style,
-            "caption_chunks": build_caption_chunks(project.segments, export_style),
+            "caption_chunks": project_caption_chunks(project, export_style),
         }
     )
     _, ass_path = export_captions(export_project, project_dir)

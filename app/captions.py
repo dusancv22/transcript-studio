@@ -285,6 +285,18 @@ def collapse_to_two_lines(tokens: list[str]) -> list[list[int]]:
     return [list(range(0, best_split)), list(range(best_split, len(tokens)))]
 
 
+def avoid_lonely_second_line(line_indexes: list[list[int]], token_count: int) -> list[list[int]]:
+    if (
+        len(line_indexes) == 2
+        and len(line_indexes[1]) == 1
+        and len(line_indexes[0]) > 1
+        and token_count > 2
+    ):
+        split = len(line_indexes[0]) - 1
+        return [list(range(0, split)), list(range(split, token_count))]
+    return line_indexes
+
+
 def finalize_chunk(
     chunk_words: list[Word],
     style: CaptionStyle,
@@ -294,6 +306,7 @@ def finalize_chunk(
     line_indexes = layout_tokens(tokens, effective_max_chars(style))
     if len(line_indexes) > 2:
         line_indexes = collapse_to_two_lines(tokens)
+    line_indexes = avoid_lonely_second_line(line_indexes, len(tokens))
     lines = [" ".join(tokens[token_index] for token_index in line) for line in line_indexes]
     return CaptionChunk(
         id=f"cap_{index:04d}",
@@ -304,6 +317,66 @@ def finalize_chunk(
         line_word_counts=[len(line) for line in line_indexes],
         words=chunk_words,
     )
+
+
+def valid_line_word_counts(counts: list[int], word_count: int) -> bool:
+    return bool(counts) and all(count > 0 for count in counts) and sum(counts) == word_count and len(counts) <= 2
+
+
+def reflow_caption_chunk(
+    chunk: CaptionChunk,
+    style: CaptionStyle,
+    index: int,
+    preserve_line_counts: bool = True,
+) -> CaptionChunk | None:
+    chunk_words = [word for word in chunk.words if word.text.strip()]
+    if not chunk_words:
+        return None
+
+    if preserve_line_counts and valid_line_word_counts(chunk.line_word_counts, len(chunk_words)):
+        tokens = [display_token(word.text, style) for word in chunk_words]
+        lines = []
+        cursor = 0
+        for count in chunk.line_word_counts:
+            lines.append(" ".join(tokens[cursor:cursor + count]))
+            cursor += count
+        return CaptionChunk(
+            id=chunk.id or f"cap_{index:04d}",
+            start=round(chunk_words[0].start, 3),
+            end=round(chunk_words[-1].end, 3),
+            text=" ".join(tokens),
+            lines=lines,
+            line_word_counts=list(chunk.line_word_counts),
+            words=chunk_words,
+        )
+
+    return finalize_chunk(chunk_words, style, index).model_copy(update={"id": chunk.id or f"cap_{index:04d}"})
+
+
+def apply_chunk_hold_extensions(chunks: list[CaptionChunk]) -> list[CaptionChunk]:
+    if not chunks:
+        return []
+
+    hold_extension = 0.18
+    extended = list(chunks)
+    for index, chunk in enumerate(extended):
+        next_start = extended[index + 1].start if index + 1 < len(extended) else chunk.end + hold_extension
+        safe_end = min(chunk.end + hold_extension, max(chunk.end, next_start - 0.02))
+        extended[index] = chunk.model_copy(update={"end": round(safe_end, 3)})
+    return extended
+
+
+def reflow_caption_chunks(
+    chunks: list[CaptionChunk],
+    style: CaptionStyle,
+    preserve_line_counts: bool = True,
+) -> list[CaptionChunk]:
+    reflowed = [
+        reflowed_chunk
+        for index, chunk in enumerate(chunks)
+        if (reflowed_chunk := reflow_caption_chunk(chunk, style, index, preserve_line_counts)) is not None
+    ]
+    return apply_chunk_hold_extensions(reflowed)
 
 
 def segment_line_word_groups(segment: TranscriptSegment) -> list[list[Word]] | None:
@@ -397,16 +470,14 @@ def build_caption_chunks(
     if auto_words:
         chunks.extend(build_auto_chunks(auto_words, style, len(chunks)))
 
-    if not chunks:
-        return []
+    return apply_chunk_hold_extensions(chunks)
 
-    hold_extension = 0.18
-    for index, chunk in enumerate(chunks):
-        next_start = chunks[index + 1].start if index + 1 < len(chunks) else chunk.end + hold_extension
-        safe_end = min(chunk.end + hold_extension, max(chunk.end, next_start - 0.02))
-        chunks[index] = chunk.model_copy(update={"end": round(safe_end, 3)})
 
-    return chunks
+def project_caption_chunks(project: TranscriptProject, style: CaptionStyle | None = None) -> list[CaptionChunk]:
+    export_style = style or project.caption_style
+    if project.caption_chunks:
+        return reflow_caption_chunks(project.caption_chunks, export_style, preserve_line_counts=True)
+    return build_caption_chunks(project.segments, export_style)
 
 
 def srt_timestamp(seconds: float) -> str:
@@ -1083,19 +1154,25 @@ _preview_cache_max = 64
 def _preview_cache_key(
     chunks: list[CaptionChunk], style: CaptionStyle, time: float,
 ) -> tuple:
-    """Return (chunk_id, chunk_text, active_word_index, style_json) for cache lookup."""
+    """Return (chunk_id, chunk_text, lines, active_word_index, style_json) for cache lookup."""
     active_chunk = None
     for chunk in chunks:
         if chunk.start <= time < chunk.end:
             active_chunk = chunk
             break
     if active_chunk is None:
-        return ("__none__", "", 0, style.model_dump_json())
+        return ("__none__", "", (), 0, style.model_dump_json())
     active_word_index = 0
     for i, word in enumerate(active_chunk.words):
         if word.start <= time:
             active_word_index = i
-    return (active_chunk.id, active_chunk.text, active_word_index, style.model_dump_json())
+    return (
+        active_chunk.id,
+        active_chunk.text,
+        tuple(active_chunk.line_word_counts),
+        active_word_index,
+        style.model_dump_json(),
+    )
 
 
 def render_preview_frame(
@@ -1114,7 +1191,7 @@ def render_preview_frame(
     requests within the same word are instant.
     """
     export_style = style or project.caption_style
-    chunks = build_caption_chunks(project.segments, export_style)
+    chunks = project_caption_chunks(project, export_style)
     video_width, video_height = project_resolution(project)
     key = _preview_cache_key(chunks, export_style, time)
     cached = _preview_cache.get(key)
@@ -1130,10 +1207,11 @@ def render_preview_frame(
 def export_captions(project: TranscriptProject, project_dir: Path) -> tuple[Path, Path]:
     exports_dir = project_dir / "exports"
     exports_dir.mkdir(parents=True, exist_ok=True)
-    srt_path = write_srt(project.caption_chunks, project.caption_style, exports_dir / "captions.srt")
+    chunks = project_caption_chunks(project, project.caption_style)
+    srt_path = write_srt(chunks, project.caption_style, exports_dir / "captions.srt")
     video_width, video_height = project_resolution(project)
     ass_path = write_ass(
-        project.caption_chunks,
+        chunks,
         project.caption_style,
         exports_dir / "captions.ass",
         video_width=video_width,
@@ -1183,7 +1261,7 @@ def burn_captions(
     relative_output = output_path.relative_to(project_dir).as_posix()
     video_width, video_height = project_resolution(project)
     style = project.caption_style
-    chunks = build_caption_chunks(project.segments, style)
+    chunks = project_caption_chunks(project, style)
 
     # Get video framerate
     probe_cmd = [

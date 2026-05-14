@@ -86,6 +86,7 @@ class TranscriptProject(BaseModel):
     preferred_video_export_dir: str | None = None
     preferred_video_export_name: str | None = None
     caption_style: CaptionStyle = Field(default_factory=CaptionStyle)
+    word_bank: list[Word] = Field(default_factory=list)
     segments: list[TranscriptSegment] = Field(default_factory=list)
     caption_chunks: list[CaptionChunk] = Field(default_factory=list)
 
@@ -110,6 +111,14 @@ class SegmentTextUpdate(BaseModel):
 
 class TranscriptUpdateRequest(BaseModel):
     updates: list[SegmentTextUpdate]
+
+
+class CaptionPlanUpdateRequest(BaseModel):
+    caption_chunks: list[CaptionChunk]
+
+
+class CaptionCueTextUpdateRequest(BaseModel):
+    text: str
 
 
 class StyleUpdateRequest(BaseModel):

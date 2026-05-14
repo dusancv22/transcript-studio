@@ -25,6 +25,8 @@ const state = {
   previewFrameDebounce: null,
   previewFrameActive: false,
   systemFontMap: {},
+  undoStack: [],
+  redoStack: [],
 };
 
 const refs = {
@@ -42,6 +44,9 @@ const refs = {
   transcriptContainer: document.querySelector("#transcriptContainer"),
   transcriptSearch: document.querySelector("#transcriptSearch"),
   jumpCurrentButton: document.querySelector("#jumpCurrentButton"),
+  undoCaptionButton: document.querySelector("#undoCaptionButton"),
+  redoCaptionButton: document.querySelector("#redoCaptionButton"),
+  reflowAllButton: document.querySelector("#reflowAllButton"),
   videoStage: document.querySelector("#videoStage"),
   videoPlayer: document.querySelector("#videoPlayer"),
   captionOverlay: document.querySelector("#captionOverlay"),
@@ -642,6 +647,80 @@ function applyPreviewLayoutData(payload) {
 function clearPreviewLayoutData() {
   state.previewChunks = null;
   state.previewLayouts = null;
+}
+
+function projectSnapshot(project = state.project) {
+  return project ? JSON.parse(JSON.stringify(project)) : null;
+}
+
+function setHistoryButtons() {
+  if (refs.undoCaptionButton) refs.undoCaptionButton.disabled = !state.undoStack.length;
+  if (refs.redoCaptionButton) refs.redoCaptionButton.disabled = !state.redoStack.length;
+}
+
+function resetCaptionHistory() {
+  state.undoStack = [];
+  state.redoStack = [];
+  setHistoryButtons();
+}
+
+function pushCaptionHistory() {
+  const snapshot = projectSnapshot();
+  if (!snapshot) return;
+  state.undoStack.push(snapshot);
+  if (state.undoStack.length > 80) state.undoStack.shift();
+  state.redoStack = [];
+  setHistoryButtons();
+}
+
+async function persistCaptionPlanFromProject(project) {
+  return api(`/api/projects/${project.id}/captions/plan`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ caption_chunks: project.caption_chunks || [] }),
+  });
+}
+
+async function applyProjectUpdate(project, { refreshLayout = true } = {}) {
+  const currentStyle = styleFromForm();
+  state.project = project;
+  state.project.caption_style = currentStyle;
+  clearPreviewLayoutData();
+  if (refreshLayout) {
+    await refreshPreviewLayout(currentStyle, { render: false });
+  }
+  renderProjectMeta();
+  renderProjects();
+  renderTranscript();
+  renderTimeline();
+  renderCaptionOverlay();
+  setHistoryButtons();
+  schedulePreviewFrame(currentStyle);
+}
+
+async function restoreCaptionSnapshot(snapshot, redoTarget) {
+  if (!snapshot || !state.project) return;
+  const current = projectSnapshot();
+  if (redoTarget === "undo") state.redoStack.push(current);
+  else state.undoStack.push(current);
+  const restored = await persistCaptionPlanFromProject(snapshot);
+  await applyProjectUpdate(restored);
+}
+
+async function undoCaptionEdit() {
+  const snapshot = state.undoStack.pop();
+  if (!snapshot) return;
+  setStatus("Undoing caption edit...");
+  await restoreCaptionSnapshot(snapshot, "undo");
+  setStatus("Undo complete");
+}
+
+async function redoCaptionEdit() {
+  const snapshot = state.redoStack.pop();
+  if (!snapshot) return;
+  setStatus("Redoing caption edit...");
+  await restoreCaptionSnapshot(snapshot, "redo");
+  setStatus("Redo complete");
 }
 
 async function refreshPreviewLayout(style, { render = true } = {}) {
@@ -1268,17 +1347,17 @@ function renderProjectMeta() {
   }
 
   refs.projectTitle.textContent = state.project.title;
-  refs.projectMeta.textContent = `${state.project.language.toUpperCase()} transcript · ${state.project.segments.length} segments · ${formatTime(state.project.duration)}`;
-  const wordCount = state.project.segments.reduce((sum, segment) => sum + segment.words.length, 0);
   const captionChunks = currentCaptionChunks();
+  const wordCount = captionChunks.reduce((sum, chunk) => sum + chunk.words.length, 0);
+  refs.projectMeta.textContent = `${state.project.language.toUpperCase()} transcript · ${captionChunks.length} cues · ${formatTime(state.project.duration)}`;
   refs.heroMetrics.innerHTML = `
     <article class="metric-card">
       <span class="metric-label">Duration</span>
       <strong>${formatTime(state.project.duration)}</strong>
     </article>
     <article class="metric-card">
-      <span class="metric-label">Segments</span>
-      <strong>${state.project.segments.length}</strong>
+      <span class="metric-label">Cues</span>
+      <strong>${captionChunks.length}</strong>
     </article>
     <article class="metric-card">
       <span class="metric-label">Words / Cues</span>
@@ -1382,26 +1461,16 @@ function makeWordChip(word) {
   return button;
 }
 
-function segmentWordLines(segment) {
-  const lines = String(segment.text || "")
-    .split(/\r?\n/)
-    .map((line) => line.match(/\S+/g) || [])
-    .filter((tokens) => tokens.length);
-
-  if (lines.length <= 1) {
-    return [segment.words];
+function chunkWordLines(chunk) {
+  const counts = Array.isArray(chunk.line_word_counts) ? chunk.line_word_counts.map(Number) : [];
+  if (!counts.length || counts.reduce((sum, count) => sum + count, 0) !== chunk.words.length || counts.length > 2) {
+    return [chunk.words];
   }
-
-  const totalTokens = lines.reduce((sum, tokens) => sum + tokens.length, 0);
-  if (totalTokens !== segment.words.length) {
-    return [segment.words];
-  }
-
   const groups = [];
   let cursor = 0;
-  lines.forEach((tokens) => {
-    groups.push(segment.words.slice(cursor, cursor + tokens.length));
-    cursor += tokens.length;
+  counts.forEach((count) => {
+    groups.push(chunk.words.slice(cursor, cursor + count));
+    cursor += count;
   });
   return groups;
 }
@@ -1440,6 +1509,135 @@ async function saveSegment(segmentId, text) {
   setStatus("Transcript saved");
 }
 
+async function saveCaptionChunks(chunks, statusLabel = "Saving captions...") {
+  if (!state.project) return;
+
+  setStatus(statusLabel);
+  const project = await api(`/api/projects/${state.project.id}/captions/plan`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ caption_chunks: chunks }),
+  });
+  await applyProjectUpdate(project);
+  setStatus("Captions saved");
+}
+
+async function saveCueText(chunkId, text) {
+  if (!state.project) return;
+
+  pushCaptionHistory();
+  setStatus("Saving caption cue...");
+  try {
+    const project = await api(`/api/projects/${state.project.id}/captions/${chunkId}/text`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    await applyProjectUpdate(project);
+    setStatus("Caption cue saved");
+  } catch (error) {
+    state.undoStack.pop();
+    setHistoryButtons();
+    throw error;
+  }
+}
+
+function renumberCaptionChunks(chunks) {
+  return chunks.map((chunk, index) => ({
+    ...chunk,
+    id: chunk.id || `cap_${String(index).padStart(4, "0")}`,
+  }));
+}
+
+async function mutateCaptionChunks(mutator, label = "Saving captions...") {
+  if (!state.project) return;
+  const nextProject = projectSnapshot();
+  const chunks = JSON.parse(JSON.stringify(nextProject.caption_chunks || []));
+  const changed = mutator(chunks);
+  if (changed === false) return;
+
+  nextProject.caption_chunks = renumberCaptionChunks(chunks.filter((chunk) => chunk.words?.length));
+  pushCaptionHistory();
+  try {
+    await saveCaptionChunks(nextProject.caption_chunks, label);
+  } catch (error) {
+    state.undoStack.pop();
+    setHistoryButtons();
+    throw error;
+  }
+}
+
+function normalizeLineCountsForChunk(chunk) {
+  const count = chunk.words?.length || 0;
+  const counts = Array.isArray(chunk.line_word_counts) ? chunk.line_word_counts.map(Number).filter(Boolean) : [];
+  if (!counts.length || counts.reduce((sum, item) => sum + item, 0) !== count || counts.length > 2) {
+    chunk.line_word_counts = count > 1 ? [Math.ceil(count / 2), Math.floor(count / 2)] : [count];
+  }
+}
+
+async function moveRowBreak(chunkId, direction) {
+  await mutateCaptionChunks((chunks) => {
+    const chunk = chunks.find((item) => item.id === chunkId);
+    if (!chunk || chunk.words.length < 2) return false;
+    normalizeLineCountsForChunk(chunk);
+    if (chunk.line_word_counts.length < 2) {
+      chunk.line_word_counts = [chunk.words.length - 1, 1];
+    }
+    const first = Number(chunk.line_word_counts[0]);
+    const second = Number(chunk.line_word_counts[1]);
+    if (direction < 0 && first <= 1) return false;
+    if (direction > 0 && second <= 1) return false;
+    chunk.line_word_counts = [first + direction, second - direction];
+    return true;
+  }, "Saving row break...");
+}
+
+async function moveBoundaryWord(chunkId, direction) {
+  await mutateCaptionChunks((chunks) => {
+    const index = chunks.findIndex((item) => item.id === chunkId);
+    if (index < 0) return false;
+    const chunk = chunks[index];
+    const target = chunks[index + direction];
+    if (!target || !chunk.words.length) return false;
+    const word = direction < 0 ? chunk.words.shift() : chunk.words.pop();
+    if (!word) return false;
+    if (direction < 0) target.words.push(word);
+    else target.words.unshift(word);
+    [chunk, target].forEach((item) => {
+      item.line_word_counts = [];
+      item.lines = [];
+    });
+    return true;
+  }, "Moving word...");
+}
+
+async function reflowCue(chunkId) {
+  await mutateCaptionChunks((chunks) => {
+    const chunk = chunks.find((item) => item.id === chunkId);
+    if (!chunk) return false;
+    chunk.line_word_counts = [];
+    chunk.lines = [];
+    return true;
+  }, "Reflowing cue...");
+}
+
+async function reflowAllCaptions() {
+  if (!state.project) return;
+  const ok = window.confirm("Auto Reflow All will rebuild caption grouping from the current transcript. You can undo it.");
+  if (!ok) return;
+  pushCaptionHistory();
+  try {
+    setStatus("Auto reflowing captions...");
+    const project = await api(`/api/projects/${state.project.id}/captions/reflow`, { method: "POST" });
+    await applyProjectUpdate(project);
+    setStatus("Captions reflowed");
+  } catch (error) {
+    state.undoStack.pop();
+    setHistoryButtons();
+    throw error;
+  }
+}
+
 function filterTranscript() {
   const query = refs.transcriptSearch.value.trim().toLowerCase();
   refs.transcriptContainer.querySelectorAll(".segment-card").forEach((card) => {
@@ -1458,7 +1656,7 @@ function renderTranscript() {
   refs.transcriptContainer.className = "transcript-container";
   refs.transcriptContainer.innerHTML = "";
 
-  state.project.segments.forEach((segment) => {
+  currentCaptionChunks().forEach((segment, chunkIndex) => {
     const card = document.createElement("article");
     card.className = "segment-card";
     card.dataset.segmentStart = String(segment.start);
@@ -1469,7 +1667,7 @@ function renderTranscript() {
     header.innerHTML = `
       <div>
         <strong>${formatTime(segment.start)} - ${formatTime(segment.end)}</strong>
-        <div class="muted">${segment.words.length} words</div>
+        <div class="muted">${segment.words.length} words · cue ${chunkIndex + 1}</div>
       </div>
     `;
 
@@ -1490,13 +1688,38 @@ function renderTranscript() {
     cancelButton.className = "ghost";
     cancelButton.textContent = "Cancel";
 
-    actions.append(editButton, saveButton, cancelButton);
+    const prevCueButton = document.createElement("button");
+    prevCueButton.type = "button";
+    prevCueButton.className = "ghost";
+    prevCueButton.textContent = "First ←";
+
+    const rowLeftButton = document.createElement("button");
+    rowLeftButton.type = "button";
+    rowLeftButton.className = "ghost";
+    rowLeftButton.textContent = "Break ←";
+
+    const rowRightButton = document.createElement("button");
+    rowRightButton.type = "button";
+    rowRightButton.className = "ghost";
+    rowRightButton.textContent = "Break →";
+
+    const nextCueButton = document.createElement("button");
+    nextCueButton.type = "button";
+    nextCueButton.className = "ghost";
+    nextCueButton.textContent = "Last →";
+
+    const reflowCueButton = document.createElement("button");
+    reflowCueButton.type = "button";
+    reflowCueButton.className = "ghost";
+    reflowCueButton.textContent = "Reflow";
+
+    actions.append(prevCueButton, rowLeftButton, rowRightButton, nextCueButton, reflowCueButton, editButton, saveButton, cancelButton);
     header.append(actions);
 
     const wordsView = document.createElement("div");
     wordsView.className = "segment-words";
     if (segment.words.length) {
-      segmentWordLines(segment).forEach((lineWords) => {
+      chunkWordLines(segment).forEach((lineWords) => {
         const line = document.createElement("div");
         line.className = "segment-word-line";
         lineWords.forEach((word) => line.append(makeWordChip(word)));
@@ -1512,17 +1735,27 @@ function renderTranscript() {
     const editor = document.createElement("div");
     editor.className = "segment-editor";
     const textarea = document.createElement("textarea");
-    textarea.value = segment.text;
+    textarea.value = segment.lines?.length ? segment.lines.join("\n") : segment.text;
     editor.append(textarea);
 
     editButton.addEventListener("click", () => setEditing(card, true));
     cancelButton.addEventListener("click", () => {
-      textarea.value = segment.text;
+      textarea.value = segment.lines?.length ? segment.lines.join("\n") : segment.text;
       setEditing(card, false);
     });
     saveButton.addEventListener("click", async () => {
-      await saveSegment(segment.id, textarea.value);
+      try {
+        await saveCueText(segment.id, textarea.value);
+      } catch (error) {
+        alert(error.message);
+        setStatus("Caption save failed");
+      }
     });
+    rowLeftButton.addEventListener("click", () => moveRowBreak(segment.id, -1).catch((error) => alert(error.message)));
+    rowRightButton.addEventListener("click", () => moveRowBreak(segment.id, 1).catch((error) => alert(error.message)));
+    prevCueButton.addEventListener("click", () => moveBoundaryWord(segment.id, -1).catch((error) => alert(error.message)));
+    nextCueButton.addEventListener("click", () => moveBoundaryWord(segment.id, 1).catch((error) => alert(error.message)));
+    reflowCueButton.addEventListener("click", () => reflowCue(segment.id).catch((error) => alert(error.message)));
 
     card.append(header, wordsView, editor);
     refs.transcriptContainer.append(card);
@@ -2075,6 +2308,7 @@ async function loadProject(projectId) {
     x: null,
     y: null,
   };
+  resetCaptionHistory();
   refs.videoPlayer.src = `/api/projects/${projectId}/video?ts=${Date.now()}`;
   refs.exportLinks.classList.add("muted");
   refs.exportLinks.textContent = "No exports yet.";
@@ -2934,6 +3168,9 @@ async function boot() {
   refs.timelineFocusButton.addEventListener("click", focusTimelineOnCurrent);
   refs.timelineNextButton.addEventListener("click", () => shiftTimelineWindow(1));
   refs.refreshProjectsButton.addEventListener("click", refreshProjects);
+  refs.undoCaptionButton.addEventListener("click", () => undoCaptionEdit().catch((error) => alert(error.message)));
+  refs.redoCaptionButton.addEventListener("click", () => redoCaptionEdit().catch((error) => alert(error.message)));
+  refs.reflowAllButton.addEventListener("click", () => reflowAllCaptions().catch((error) => alert(error.message)));
   refs.jumpCurrentButton.addEventListener("click", () => {
     const activeCard = refs.transcriptContainer.querySelector(".segment-card.active-segment");
     if (activeCard) {
