@@ -54,7 +54,7 @@ from app.transcription import TranscriptionService
 
 logging.basicConfig(level=logging.INFO)
 
-app = FastAPI(title="Descript Clone Prototype")
+app = FastAPI(title="Transcript Studio")
 
 
 def no_store_headers() -> dict[str, str]:
@@ -623,7 +623,9 @@ def create_burned_video(project_id: str, payload: VideoExportRequest) -> VideoEx
 def get_export(project_id: str, filename: str) -> FileResponse:
     project = store.load(project_id)
     export_path = store.project_dir(project.id) / "exports" / filename
-    if not export_path.exists():
+    # Accept plain file names only. On Windows, "..\\", a drive letter or a
+    # UNC path in the name would otherwise point outside the exports folder.
+    if Path(filename).name != filename or not export_path.is_file():
         raise HTTPException(status_code=404, detail="Export not found.")
     return FileResponse(
         export_path,

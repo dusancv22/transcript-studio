@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from app.models import ProjectSummary, TranscriptProject
+
+SAFE_PROJECT_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 
 class ProjectStore:
@@ -12,6 +15,14 @@ class ProjectStore:
         self.base_dir.mkdir(parents=True, exist_ok=True)
 
     def project_dir(self, project_id: str) -> Path:
+        """Return the folder for *project_id*.
+
+        IDs come from URLs, so only simple folder names are accepted. Otherwise
+        "..\\", a drive letter or a UNC path could point outside ``base_dir``.
+        Raises ``FileNotFoundError`` for any other ID.
+        """
+        if not SAFE_PROJECT_ID.fullmatch(project_id):
+            raise FileNotFoundError(f"Project not found: {project_id!r}")
         return self.base_dir / project_id
 
     def project_file(self, project_id: str) -> Path:
