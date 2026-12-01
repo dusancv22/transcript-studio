@@ -1,7 +1,10 @@
 fastapi
 uvicorn
 jinja2
+python-multipart
 faster-whisper
+# faster-whisper 1.2.1 fails with PyAV 19 (it passes an option that PyAV removed)
+av<19
 ffmpeg-python
 torch
 Pillow
