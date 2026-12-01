@@ -1,101 +1,191 @@
-# Descript Clone Prototype
+# Transcript Studio
 
-This is a small local prototype for the workflow you described:
+Edit a video's captions by editing its transcript, then export an MP4 with word-by-word highlights that match the preview. Transcript Studio is for anyone who adds captions to short videos and wants to do it on their own computer.
 
-1. Import a video.
-2. Extract audio and transcribe it with word-level timestamps.
-3. Edit the transcript while keeping it mapped to the original audio timeline.
-4. Preview stylized captions with an active-word highlight.
-5. Export `SRT`, `ASS`, or a burned-in captioned `MP4`.
+<img src="docs/images/hero.png" alt="Transcript Studio with the transcript on the left, a video preview with a highlighted caption in the middle, and the caption style controls on the right" width="100%">
 
-## What It Copies From The Existing Stack
+## What it does
 
-The existing `Video Transcriber App` already proved the right backbone:
+Captions help people follow a video with the sound off, but fixing and styling them by hand is slow. Transcript Studio turns speech into text, times every word, and lets you correct the captions as text while the timings stay in place. You choose how the captions look and export a finished video with the same captions you saw in the preview.
 
-- `ffmpeg` for media conversion
-- `faster-whisper` for transcription
-- word-level timestamps for subtitle timing
+## Features
 
-This prototype keeps that architecture, but shifts the output target from `plain transcript text` to `editable transcript + caption timeline + styled exports`.
+- **Start from an automatic transcript.** Every word gets its own start and end time.
+- **Fix text without redoing the timing.** Unchanged words keep their exact times, and a word you replace one-for-one takes over the old word's time.
+- **Jump to any moment.** Click a word in the transcript to play the video from there.
+- **Match your own style.** Set the font, colors, outline, shadow, size and position, and highlight each word as it is spoken. You can save styles as presets.
+- **Control the caption layout.** Move words between captions, change line breaks, and undo or redo your changes.
+- **Export what you previewed.** The same code draws the captions in the preview and in the MP4.
+- **Take the text with you.** Export the transcript as plain text from the app. SRT and ASS subtitle files are available [through the local API](#export-srt-and-ass-files).
+- **Keep your videos on your computer.** Transcription, editing and export all run locally, and nothing is uploaded. The app only goes online to download the speech model and check it for updates.
 
-## Current Architecture
+## Screenshots
 
-- `app/transcription.py`
-  Uses `ffmpeg` plus `faster-whisper` with `word_timestamps=True`.
-- `app/alignment.py`
-  Keeps transcript edits synced to the original audio timeline by preserving timings for matching words and interpolating only the changed spans.
-- `app/captions.py`
-  Groups timed words into caption chunks, writes `SRT` and `ASS` files, and renders captions using **Pillow** (PIL). The same Pillow/FreeType rendering engine is used for both the live preview and the burned-in export, guaranteeing pixel-identical output.
-- `app/main.py`
-  Exposes a small FastAPI app for importing, editing, previewing, and exporting.
-- `app/static/`
-  Browser UI with a live caption overlay preview and click-to-seek transcript words.
+<img src="docs/images/demo.gif" alt="Changing a word in a caption, changing the highlight color from pink to green, and exporting the MP4" width="100%">
 
-### Caption Rendering Pipeline
+*Change a word, pick a new highlight color and export. The clip plays in real time. The Windows save dialog is not shown.*
 
-The app uses a **single rendering engine** (Pillow/FreeType) for all caption visuals:
+<img src="docs/images/feature-edit-transcript.png" alt="A caption open for editing in the transcript, next to the video preview" width="100%">
 
-- **During playback**: The browser requests Pillow-rendered transparent PNG frames from the server on each `timeupdate` event (~150ms debounce). These are displayed as an `<img>` overlay on the video. The CSS overlay layer remains in the DOM for drag/toolbar interactions but its text is always invisible.
-- **When paused**: Same Pillow-rendered PNG frames (faster 50ms debounce).
-- **Export**: Same Pillow renderer produces RGBA frames that are piped to FFmpeg's `overlay` filter for compositing onto the source video.
+*Edit a caption as text, next to the video.*
 
-This eliminates visual differences between preview and export. A server-side cache keyed by `(chunk_id, active_word_index, style)` ensures that frames within the same word are returned instantly.
+<img src="docs/images/parity.png" alt="The same caption in the browser preview and in the exported MP4" width="100%">
 
-Key rendering details:
-- `render_caption_frame_pil()` — Renders captions using `ImageDraw.text()` with `stroke_width` for outlines, `rounded_rectangle` for the active word highlight box, and `GaussianBlur` on a separate layer for shadows.
-- `layout_positioned_words()` — Computes per-word positions using the font's actual space width (`font.getlength(" ")`) for natural word spacing.
-- `burn_captions()` — Pipes Pillow RGBA frames to FFmpeg stdin with a background thread draining stderr to prevent pipe deadlock.
+*The same frame in the browser preview (left) and in the exported MP4 (right).*
 
-### Font Resolution
+The demo video was generated for this project. It has a drawn landscape and a computer voice, and shows no real people or client work.
 
-Fonts are resolved from the Windows font registry by family name. The `_is_family_match()` function prevents false matches against sub-families (e.g., "Roboto Condensed" won't match a query for "Roboto"). Bold/italic variants are selected via font flags, not registry display names.
+## How it works
 
-## Important Limitation
+```mermaid
+flowchart LR
+    video[Video file] --> audio[ffmpeg extracts the audio]
+    audio --> words[faster-whisper finds words and timings]
+    words --> align[Alignment keeps timings when text changes]
+    align --> chunks[Words are grouped into captions]
+    chunks --> render[Pillow draws the captions]
+    render --> preview[Browser preview]
+    render --> overlay[ffmpeg adds captions to the video]
+    video --> overlay
+    overlay --> mp4[Exported MP4]
+    chunks --> files[SRT and ASS files]
+```
 
-Transcript edits are aligned heuristically.
+1. **Transcription** ([`app/transcription.py`](app/transcription.py)): ffmpeg extracts the audio, and `faster-whisper` returns the text with a start and end time for each word.
+2. **Alignment** ([`app/caption_editing.py`](app/caption_editing.py) and [`app/alignment.py`](app/alignment.py)): after an edit, the new text is compared with the old text. Matching words keep their times, and new words share the time of the part they replace.
+3. **Rendering** ([`app/captions.py`](app/captions.py)): one function, `render_caption_frame_pil()`, draws each caption with Pillow and FreeType as a transparent image.
+   - **Preview:** the browser shows that image on top of the video.
+   - **Export:** the server sends the same kind of image to ffmpeg, which places it on the video.
 
-That means:
+### Why the preview and export match
 
-- If you correct small words or punctuation, timings stay very stable.
-- If you heavily rewrite a segment, the app redistributes the new words inside the original audio span.
+Many caption tools use browser text for the preview and a different renderer for the export, so fonts, outlines and spacing can change. Here, both use the same drawing code. Matching the preview and export is also a [project rule](AGENTS.md): any change to caption styling must be checked in an exported file.
 
-That is a good first Descript-style step, but it is not true forced alignment yet.
+ffmpeg's color conversion and MP4 compression slightly change pixel values across the whole frame, so exported frames are very close to the preview but not bit-for-bit identical. In a test with a 1080 × 1920, 30 fps H.264 clip and the "Source Max Quality" preset, six frames (one per caption) were compared with the original frame plus the preview caption:
 
-## The Next Step After This Prototype
+- **Position:** no shift in any frame (tested up to 3 pixels in each direction).
+- **Highlight color:** the average was within 2 levels out of 255 for red, green and blue.
+- **Whole caption area:** the average difference was 2.0 to 2.3 levels out of 255.
 
-If we want edits to stay accurate even after stronger rewrites, the next upgrade should be forced alignment:
+Some videos have no color tags. For these, the export follows the same rule as Chrome (BT.709 from 720 lines up, BT.601 below that), and the MP4 is tagged to match. HDR video has not been tested. These results apply to the MP4 export. Other video players draw ASS files themselves, so those captions can look different.
 
-1. Keep the original transcription words as the reference timeline.
-2. When transcript text changes, run a forced aligner on the edited text against the original audio segment.
-3. Replace the heuristic interpolation in `app/alignment.py` with true phoneme or token alignment for the changed range only.
+## Tech stack
 
-That is the step that closes the gap between this prototype and a more production-grade Descript workflow.
+| Part | Technology |
+|---|---|
+| Server | Python, FastAPI, Uvicorn |
+| Speech to text | `faster-whisper` |
+| Caption drawing | Pillow (FreeType) |
+| Audio and video | ffmpeg |
+| Interface | HTML, CSS and JavaScript, with no framework or build step |
 
-## Running It
+Built with AI-assisted development (Claude). Architecture, review and testing by Dusan.
 
-Double-click `start_server.bat`, or run manually:
+## Getting started
+
+### What you need
+
+- **Windows.** Tested on Windows 10. Font lookup uses the Windows font registry, so Linux and macOS are not supported yet ([details](DEPLOYMENT.md#linux-and-macos)).
+- **Python 3.10 or newer.** Tested with Python 3.13.
+- **ffmpeg and ffprobe** on your `PATH`. Check with `ffmpeg -version` and `ffprobe -version`.
+- **Google Chrome.** The one-click launcher uses it, and the **Load Fonts** button needs Chrome or another browser that supports the Local Font Access API.
+- **Disk space.** The Python packages took about 1 GB in a test install. The first transcription also downloads the default `small` speech model (486 MB) to `%USERPROFILE%\.cache\huggingface\hub`.
+- **Optional: an NVIDIA GPU.** The app runs on the CPU by default. [Using a GPU](DEPLOYMENT.md#use-an-nvidia-gpu) needs extra setup and has not been tested for this release.
+
+### Install and run
+
+In PowerShell:
 
 ```powershell
-.\.venv\Scripts\python.exe run.py
+git clone https://github.com/dusancv22/transcript-studio.git
+cd transcript-studio
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python run.py
 ```
 
-Then open:
+Then open `http://127.0.0.1:8008` and choose **Upload and Import**. The video needs an audio track.
 
-```text
-http://127.0.0.1:8008
+**One-click launcher:** after installing, you can double-click `start_server.bat` instead. It starts the app in the background, opens it in a separate Chrome window, and stops the app when you close that window. It only works with the default port, 8008, and **closes any other program listening on that port**. It expects Chrome in `C:\Program Files\Google\Chrome\Application`.
+
+### Settings
+
+All settings are optional environment variables. [`.env.example`](.env.example) lists them with their defaults. The app does not load `.env` files, so set the variables before you start it. For example:
+
+```powershell
+$env:TRANSCRIPT_STUDIO_PORT = "8010"
+.venv\Scripts\python run.py
 ```
 
-## Basic Flow
+**Keep the app on `127.0.0.1`.** It has no login, and it can read and save files on your computer. Do not make it available on a network or the internet.
 
-1. Import a video by local path or upload.
-2. Wait for transcription to finish.
-3. Click words in the transcript to seek the video.
-4. Edit a segment and save it.
-5. Adjust the caption style (font, colors, outline, shadow, position).
-6. Export `ASS + SRT` or burn captions into a new `MP4`.
+### Export SRT and ASS files
+
+The app has no button for these files yet, but you can create them through the API. With the app running, this PowerShell example exports the most recently updated project:
+
+```powershell
+$app = "http://127.0.0.1:8008"
+$project = (Invoke-RestMethod "$app/api/projects")[0]
+$files = Invoke-RestMethod "$app/api/projects/$($project.id)/exports/captions" -Method Post
+Invoke-WebRequest "$app$($files.srt_url)" -OutFile captions.srt -UseBasicParsing
+Invoke-WebRequest "$app$($files.ass_url)" -OutFile captions.ass -UseBasicParsing
+```
 
 ## Tests
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.venv\Scripts\python -m unittest discover -s tests -v
 ```
+
+The unit tests cover:
+
+- word timings after text edits, and moving or deleting words
+- grouping words into captions, and writing SRT and ASS files
+- export sizes, file names and color settings, including the ffmpeg filters used for export
+- saved styles and environment variables
+- rejecting project IDs and download names that point outside their folders
+
+They do not compare the preview with an exported video. That check is done on a real export, as described [above](#why-the-preview-and-export-match).
+
+There is also an optional browser check for font variants. It needs Google Chrome and at least one imported project with a caption on screen at 2.5 seconds. Use `--time` to check a different moment.
+
+```powershell
+.venv\Scripts\python -m pip install playwright
+.venv\Scripts\python scripts\check_font_variant.py
+```
+
+## Project structure
+
+```text
+app/                 Server: transcription, alignment, captions and API
+app/static/          Browser interface
+docs/images/         Images used in this README
+scripts/             Optional browser check
+tests/               Unit tests
+run.py               Starts the app
+start_server.bat     One-click launcher for Windows
+start_server.vbs     Used by the launcher to start the app in the background
+DEPLOYMENT.md        Setup details and troubleshooting
+```
+
+Imported videos, transcripts and exports are saved in `data/`, which git ignores.
+
+## Status and roadmap
+
+Transcript Studio is a working prototype for one person on one Windows computer. Importing, transcribing, editing, styling and exporting all work today.
+
+Known limits:
+
+- **Timing after big rewrites is estimated.** Small corrections keep their timing. If you rewrite a whole caption, the new words share the original time, so highlights may not match the speech exactly.
+- **Live playback can lag slightly.** While the video plays, the preview refreshes a few times per second, so a highlight can appear a little late. To check an exact frame, pause the video.
+- **MP4 export needs a desktop.** The app opens a normal save dialog, so it cannot export from a server without a screen.
+
+Planned: forced alignment, which would match rewritten text to the audio and give more accurate timings after big edits.
+
+## License
+
+[MIT](LICENSE)
+
+---
+
+Built by Dusan Cvetković. I build websites and small apps for businesses. [Find me on Upwork](https://www.upwork.com/freelancers/~0179899f9004c4dd00).

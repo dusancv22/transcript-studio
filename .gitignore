@@ -1,10 +1,28 @@
+# Python
 .venv/
-.tmp/
+venv/
 __pycache__/
 *.pyc
-data/projects/
-server.out.log
-server.err.log
+.pytest_cache/
+
+# Local data: imported videos, transcripts, exports and saved styles
+data/
+
+# Environment files and local tool settings
+.env
+.env.*
+!.env.example
+.claude/
+.mcp.json
+
+# Scratch files and logs
+.tmp/
+*.log
 tests/*.png
 tests/*.ass
-.claude/
+
+# Build output and release archives
+node_modules/
+build/
+dist/
+*.zip
