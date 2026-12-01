@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -1240,6 +1241,53 @@ def _build_caption_timeline(
     return spans
 
 
+COLOR_TAGS = ("color_space", "color_primaries", "color_transfer")
+
+
+def probe_color_info(relative_video: str, project_dir: Path) -> dict[str, str]:
+    """Return ``pix_fmt`` and any ``COLOR_TAGS`` ffprobe reports for the video stream.
+
+    Returns an empty dict if ffprobe gives no usable answer.
+    """
+    result = subprocess.run(
+        [
+            "ffprobe", "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=" + ",".join(("pix_fmt", *COLOR_TAGS)),
+            "-of", "json",
+            relative_video,
+        ],
+        cwd=project_dir, capture_output=True, text=True,
+    )
+    try:
+        stream = json.loads(result.stdout)["streams"][0]
+    except (ValueError, KeyError, IndexError):
+        return {}
+    return {key: stream[key] for key in ("pix_fmt", *COLOR_TAGS) if key in stream}
+
+
+def untagged_source_color_filter(color_info: dict[str, str], video_height: int) -> str | None:
+    """Return a ``setparams`` filter for YUV video with no color tags, else ``None``.
+
+    FFmpeg converts colors when it overlays the captions. Without tags it uses
+    BT.601, but browsers decode untagged HD video as BT.709, so the exported
+    colors would not match the preview. Tagging the source makes the conversion,
+    the exported file and the preview agree.
+
+    The 720-line rule must match the browser that shows the preview. Chrome
+    only looks at the height: untagged 480x854 video is decoded as BT.709 and
+    1280x536 as BT.601.
+
+    Partly tagged sources are left unchanged so real tags, such as HLG, are kept.
+    """
+    if not color_info.get("pix_fmt", "").startswith(("yuv", "nv")):
+        return None
+    if any(color_info.get(tag, "unknown") != "unknown" for tag in COLOR_TAGS):
+        return None
+    standard = "bt709" if video_height >= 720 else "smpte170m"
+    return f"setparams=colorspace={standard}:color_primaries={standard}:color_trc={standard}"
+
+
 def burn_captions(
     project: TranscriptProject,
     project_dir: Path,
@@ -1297,7 +1345,12 @@ def burn_captions(
     scale_filter = scale_filter_for_preset(video_width, video_height, preset)
 
     # Build FFmpeg command: source video + piped RGBA overlay
-    vf_parts = ["[0:v][1:v]overlay=format=auto"]
+    color_info = probe_color_info(relative_video, project_dir)
+    color_filter = untagged_source_color_filter(color_info, video_height)
+    if color_filter:
+        vf_parts = [f"[0:v]{color_filter}[base];[base][1:v]overlay=format=auto"]
+    else:
+        vf_parts = ["[0:v][1:v]overlay=format=auto"]
     if scale_filter:
         vf_parts.append(scale_filter)
     vf_parts.append("format=yuv420p")
