@@ -95,7 +95,7 @@ const refs = {
 const debugParams = new URLSearchParams(window.location.search);
 
 const stylePresets = {
-  "descript-pop": {
+  "word-pop": {
     font_family: "Trebuchet MS",
     font_variant: "",
     font_size: 58,
@@ -765,8 +765,8 @@ function schedulePreviewLayoutRefresh(style) {
 }
 
 // ---------------------------------------------------------------------------
-// Server-rendered preview frame (uses the same FFmpeg/libass pipeline as
-// the export, guaranteeing pixel-identical caption rendering).
+// Server-rendered preview frame. The server draws it with the same Pillow
+// renderer that draws the captions for the MP4 export.
 // ---------------------------------------------------------------------------
 
 async function requestPreviewFrame(style) {

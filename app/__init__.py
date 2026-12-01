@@ -1,1 +1,1 @@
-"""Descript-style transcript editor prototype."""
+"""Transcript Studio: transcript editing and caption export."""
