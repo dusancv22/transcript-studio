@@ -37,19 +37,10 @@ The demo video was generated for this project. It has a drawn landscape and a co
 
 ## How it works
 
-```mermaid
-flowchart LR
-    video[Video file] --> audio[ffmpeg extracts the audio]
-    audio --> words[faster-whisper finds words and timings]
-    words --> align[Alignment keeps timings when text changes]
-    align --> chunks[Words are grouped into captions]
-    chunks --> render[Pillow draws the captions]
-    render --> preview[Browser preview]
-    render --> overlay[ffmpeg adds captions to the video]
-    video --> overlay
-    overlay --> mp4[Exported MP4]
-    chunks --> files[SRT and ASS files]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.png">
+  <img src="docs/images/architecture-light.png" alt="How Transcript Studio works: ffmpeg extracts the audio from your video and faster-whisper turns it into words with timings, which stay in place when you edit the captions. One Pillow renderer draws each caption, and the same caption images go to the browser preview and, through ffmpeg, onto your original video in the exported MP4. SRT and ASS files use the caption timings." width="100%">
+</picture>
 
 1. **Transcription** ([`app/transcription.py`](app/transcription.py)): ffmpeg extracts the audio, and `faster-whisper` returns the text with a start and end time for each word.
 2. **Alignment** ([`app/caption_editing.py`](app/caption_editing.py) and [`app/alignment.py`](app/alignment.py)): after an edit, the new text is compared with the old text. Matching words keep their times, and new words share the time of the part they replace.
@@ -160,6 +151,7 @@ There is also an optional browser check for font variants. It needs Google Chrom
 ```text
 app/                 Server: transcription, alignment, captions and API
 app/static/          Browser interface
+docs/diagrams/       Source and render script for the architecture diagram
 docs/images/         Images used in this README
 scripts/             Optional browser check
 tests/               Unit tests
