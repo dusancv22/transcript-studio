@@ -51,7 +51,7 @@ class MissingProjectTests(unittest.TestCase):
 
     def test_missing_or_invalid_project_gives_404_on_every_route(self) -> None:
         for route in project_routes():
-            for project_id in ("proj_missing", "..\outside", "../outside"):
+            for project_id in ("proj_missing", r"..\outside", "../outside"):
                 with self.subTest(route=f"{sorted(route.methods)} {route.path}", project_id=project_id):
                     with self.assertRaises(HTTPException) as caught:
                         call_with_project_id(route, project_id)
