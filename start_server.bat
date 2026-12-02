@@ -4,7 +4,7 @@ cd /d "%~dp0"
 
 :: Kill any leftover server on port 8008
 for /f "tokens=5" %%a in ('netstat -aon ^| findstr ":8008.*LISTENING"') do (
-    taskkill /F /PID %%a >nul 2>&1
+    taskkill /F /T /PID %%a >nul 2>&1
 )
 
 :: Start server in a hidden window via VBS helper
@@ -31,7 +31,7 @@ start /wait "" "C:\Program Files\Google\Chrome\Application\chrome.exe" --incogni
 
 :: Browser closed — kill the server
 for /f "tokens=5" %%a in ('netstat -aon ^| findstr ":8008.*LISTENING"') do (
-    taskkill /F /PID %%a >nul 2>&1
+    taskkill /F /T /PID %%a >nul 2>&1
 )
 
 :: Clean up temp profile
