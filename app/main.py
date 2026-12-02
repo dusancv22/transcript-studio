@@ -162,6 +162,14 @@ def update_global_colors(payload: SaveColorsRequest) -> list[str]:
     return payload.colors
 
 
+def load_project(project_id: str) -> TranscriptProject:
+    """Load a project, or raise a 404 if the ID is invalid or the project does not exist."""
+    try:
+        return store.load(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Project not found.") from exc
+
+
 def build_project(video_path: Path, title: str | None = None) -> TranscriptProject:
     project_id = make_id("proj")
     project_dir = store.ensure_layout(project_id)
@@ -446,22 +454,18 @@ async def import_file_stream(video: UploadFile = File(...)) -> StreamingResponse
 
 @app.get("/api/projects/{project_id}")
 def get_project(project_id: str) -> dict:
-    try:
-        project = ensure_word_bank(store.load(project_id))
-        return project.model_dump(mode="json")
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="Project not found.") from exc
+    return ensure_word_bank(load_project(project_id)).model_dump(mode="json")
 
 
 @app.get("/api/projects/{project_id}/video")
 def get_project_video(project_id: str) -> FileResponse:
-    project = store.load(project_id)
+    project = load_project(project_id)
     return FileResponse(store.resolve(project, project.source_video_path))
 
 
 @app.put("/api/projects/{project_id}/transcript")
 def update_transcript(project_id: str, payload: TranscriptUpdateRequest) -> dict:
-    project = ensure_word_bank(store.load(project_id))
+    project = ensure_word_bank(load_project(project_id))
     updates = {item.segment_id: item.text for item in payload.updates}
 
     updated_segments = []
@@ -485,7 +489,7 @@ def update_transcript(project_id: str, payload: TranscriptUpdateRequest) -> dict
 
 @app.put("/api/projects/{project_id}/captions/plan")
 def update_caption_plan(project_id: str, payload: CaptionPlanUpdateRequest) -> dict:
-    project = store.load(project_id)
+    project = load_project(project_id)
     project = save_caption_plan(project, payload.caption_chunks)
     store.save(project)
     return project.model_dump(mode="json")
@@ -493,7 +497,7 @@ def update_caption_plan(project_id: str, payload: CaptionPlanUpdateRequest) -> d
 
 @app.put("/api/projects/{project_id}/captions/{chunk_id}/text")
 def update_caption_cue(project_id: str, chunk_id: str, payload: CaptionCueTextUpdateRequest) -> dict:
-    project = store.load(project_id)
+    project = load_project(project_id)
     if not any(chunk.id == chunk_id for chunk in project.caption_chunks):
         raise HTTPException(status_code=404, detail="Caption cue not found")
     project = update_caption_cue_text(project, chunk_id, payload.text)
@@ -503,14 +507,14 @@ def update_caption_cue(project_id: str, chunk_id: str, payload: CaptionCueTextUp
 
 @app.post("/api/projects/{project_id}/captions/reflow")
 def reflow_caption_plan(project_id: str) -> dict:
-    project = reflow_all_captions(store.load(project_id))
+    project = reflow_all_captions(load_project(project_id))
     store.save(project)
     return project.model_dump(mode="json")
 
 
 @app.put("/api/projects/{project_id}/style")
 def update_style(project_id: str, payload: StyleUpdateRequest) -> dict:
-    project = store.load(project_id)
+    project = load_project(project_id)
     caption_chunks = project_caption_chunks(project, payload.caption_style)
     project = project.model_copy(
         update={
@@ -525,7 +529,7 @@ def update_style(project_id: str, payload: StyleUpdateRequest) -> dict:
 
 @app.post("/api/projects/{project_id}/preview-layout")
 def preview_layout(project_id: str, payload: StyleUpdateRequest) -> dict:
-    project = store.load(project_id)
+    project = load_project(project_id)
     chunks = project_caption_chunks(project, payload.caption_style)
     layouts = build_chunk_layout_map(chunks, payload.caption_style, project.video_width, project.video_height)
     return {
@@ -543,7 +547,7 @@ class PreviewFrameRequest(BaseModel):
 def preview_frame(project_id: str, payload: PreviewFrameRequest) -> dict:
     """Render a single caption overlay frame using Pillow.  Returns a
     base64-encoded transparent PNG that matches the export rendering."""
-    project = store.load(project_id)
+    project = load_project(project_id)
     project_dir = store.project_dir(project.id)
     try:
         png_bytes = render_preview_frame(
@@ -557,7 +561,7 @@ def preview_frame(project_id: str, payload: PreviewFrameRequest) -> dict:
 
 @app.post("/api/projects/{project_id}/exports/captions")
 def create_caption_exports(project_id: str) -> CaptionExportResponse:
-    project = store.load(project_id)
+    project = load_project(project_id)
     project_dir = store.project_dir(project.id)
     srt_path, ass_path = export_captions(project, project_dir)
     return CaptionExportResponse(
@@ -569,7 +573,7 @@ def create_caption_exports(project_id: str) -> CaptionExportResponse:
 @app.get("/api/projects/{project_id}/exports/text")
 def export_transcript_text(project_id: str) -> PlainTextResponse:
     """Export the full transcript as a plain-text paragraph."""
-    project = store.load(project_id)
+    project = load_project(project_id)
     chunks = project_caption_chunks(project, project.caption_style)
     paragraph = " ".join(word.text for word in flatten_chunk_words(chunks) if word.text.strip())
     return PlainTextResponse(
@@ -583,7 +587,7 @@ def export_transcript_text(project_id: str) -> PlainTextResponse:
 
 @app.post("/api/projects/{project_id}/exports/video")
 def create_burned_video(project_id: str, payload: VideoExportRequest) -> VideoExportResponse:
-    project = store.load(project_id)
+    project = load_project(project_id)
     project_dir = store.project_dir(project.id)
     export_style = payload.caption_style or project.caption_style
     export_project = project.model_copy(
@@ -621,7 +625,7 @@ def create_burned_video(project_id: str, payload: VideoExportRequest) -> VideoEx
 
 @app.get("/api/projects/{project_id}/exports/{filename}")
 def get_export(project_id: str, filename: str) -> FileResponse:
-    project = store.load(project_id)
+    project = load_project(project_id)
     export_path = store.project_dir(project.id) / "exports" / filename
     # Accept plain file names only. On Windows, "..\\", a drive letter or a
     # UNC path in the name would otherwise point outside the exports folder.

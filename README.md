@@ -144,6 +144,7 @@ The unit tests cover:
 - export sizes, file names and color settings, including the ffmpeg filters used for export
 - saved styles and environment variables
 - rejecting project IDs and download names that point outside their folders
+- returning "not found" for missing or invalid projects on every project route
 
 They do not compare the preview with an exported video. That check is done on a real export, as described [above](#why-the-preview-and-export-match).
 
