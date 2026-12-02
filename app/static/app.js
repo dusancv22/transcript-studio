@@ -223,8 +223,11 @@ function syncHexInputFromColorInput(colorInput, hexInput) {
   hexInput.value = String(colorInput.value || "").toUpperCase();
 }
 
-function syncAllHexInputs() {
+function syncAllHexInputs(skipInput = null) {
   refs.colorHexInputs.forEach((hexInput) => {
+    if (hexInput === skipInput) {
+      return;
+    }
     const colorInput = document.getElementById(hexInput.dataset.colorTarget);
     syncHexInputFromColorInput(colorInput, hexInput);
   });
@@ -3216,11 +3219,12 @@ async function boot() {
   refs.videoExportPresetTrigger.addEventListener("click", () => {
     toggleVideoExportPresetPicker();
   });
-  refs.styleForm.addEventListener("input", () => {
+  refs.styleForm.addEventListener("input", (event) => {
     const style = styleFromForm();
     syncPositionPicker(anchorYToPosition(Number(style.anchor_y_pct)));
     syncFontFamilySelect(style.font_family);
-    syncAllHexInputs();
+    // Skip the hex field being typed in, or each keystroke would reset it.
+    syncAllHexInputs(event.target);
     syncAllColorSwatches();
     applyPreviewStyle(style);
     renderCaptionOverlay();
@@ -3237,16 +3241,24 @@ async function boot() {
       syncHexInputFromColorInput(colorInput, hexInput);
     });
 
+    // While typing, apply only complete six-digit codes and leave the text as
+    // typed. Applying "#12B" would expand it to "#1122BB" before "#12B886" is
+    // finished. The style form's input listener then updates the preview.
     hexInput.addEventListener("input", () => {
-      const normalized = normalizeHexColor(hexInput.value);
-      if (!normalized) {
-        return;
+      if (/^#?[0-9a-fA-F]{6}$/.test(hexInput.value.trim())) {
+        colorInput.value = normalizeHexColor(hexInput.value).toLowerCase();
       }
-      colorInput.value = normalized;
-      hexInput.value = normalized;
-      const style = styleFromForm();
-      applyPreviewStyle(style);
-      renderCaptionOverlay();
+    });
+
+    // Short codes such as "#F80" are applied when the field loses focus or
+    // Enter is pressed. Anything invalid goes back to the current color.
+    hexInput.addEventListener("change", () => {
+      const normalized = normalizeHexColor(hexInput.value);
+      if (normalized && normalized.toLowerCase() !== colorInput.value.toLowerCase()) {
+        colorInput.value = normalized.toLowerCase();
+        colorInput.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      syncHexInputFromColorInput(colorInput, hexInput);
     });
 
     hexInput.addEventListener("blur", () => {
