@@ -181,4 +181,4 @@ Planned: forced alignment, which would match rewritten text to the audio and giv
 
 ---
 
-Built by Dusan Cvetković. I build websites and small apps for businesses. [Find me on Upwork](https://www.upwork.com/freelancers/~0179899f9004c4dd00).
+Built by Dusan Cvetković. I build websites and small apps for businesses. See more at [dusancv.com](https://dusancv.com).
